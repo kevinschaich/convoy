@@ -56,8 +56,8 @@ Know before you use it:
 
 Convoy runs on Apple silicon Macs with macOS 15 or later. Install it on each Mac you want to use.
 
-1. [Download the latest release](https://github.com/kevinschaich/convoy/releases/latest) and unzip it.
-2. Move **Convoy** to your Applications folder.
+1. [Download the latest release](https://github.com/kevinschaich/convoy/releases/latest) (the `.dmg`).
+2. Open it and drag **Convoy** onto **Applications**.
 3. This release isn't signed by Apple yet, so macOS refuses to open it. Let it through once, in
    Terminal:
 

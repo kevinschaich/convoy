@@ -42,10 +42,19 @@ jobs:
           lipo -archs build/Convoy.app/Contents/MacOS/Convoy | grep -qx arm64
           codesign --verify --strict --verbose=2 build/Convoy.app
 
+      - name: Make the disk image
+        # Convoy beside a link to Applications, so it installs by dragging one onto the other.
+        run: |
+          mkdir -p "$RUNNER_TEMP/image"
+          ditto build/Convoy.app "$RUNNER_TEMP/image/Convoy.app"
+          ln -s /Applications "$RUNNER_TEMP/image/Applications"
+          hdiutil create -volname "Convoy $VERSION" -srcfolder "$RUNNER_TEMP/image" -fs APFS -format ULFO \
+            -ov "Convoy-$VERSION.dmg"
+          hdiutil verify "Convoy-$VERSION.dmg"
+
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          ditto -c -k --keepParent build/Convoy.app "Convoy-$VERSION.zip"
-          gh release create "v$VERSION" "Convoy-$VERSION.zip" --title "Convoy $VERSION" --generate-notes \
+          gh release create "v$VERSION" "Convoy-$VERSION.dmg" --title "Convoy $VERSION" --generate-notes \
             --target "$GITHUB_SHA"
