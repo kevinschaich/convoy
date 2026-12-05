@@ -179,6 +179,58 @@ final class SSHAccess {
         }
     }
 
+    /// Runs a shell command on a server as its account, with this Mac's key, and returns its exit
+    /// status and what it printed. Blocks; call off the main queue.
+    static func run(_ command: String, on server: KnownServer, timeoutSeconds: Double) -> (status: Int32, output: String)? {
+        guard let target = target(for: server) else { return nil }
+        let result = run(
+            "/usr/bin/ssh",
+            [
+                "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "StrictHostKeyChecking=accept-new", "-o", "LogLevel=ERROR",
+                target.destination, command,
+            ],
+            timeoutSeconds: timeoutSeconds)
+        return (result.status, result.output)
+    }
+
+    /// Restarts a server with its saved password. Where macOS can, it restarts the way updates do,
+    /// coming back unlocked and logged in (`fdesetup authrestart`); otherwise it restarts plainly and
+    /// its disk then needs unlocking. Returns what happened. Blocks; call off the main queue.
+    static func restart(_ server: KnownServer) -> String {
+        guard let target = target(for: server) else { return "\(server.name) has no SSH account known" }
+        guard let password = SavedPasswords.password(for: server.id) else {
+            return "\(server.name)'s password is not saved in Convoy (Remember Password in its viewer window)"
+        }
+        func escaped(_ text: String) -> String {
+            text.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
+                .replacingOccurrences(of: ">", with: "&gt;")
+        }
+        // sudo reads the password's line; the rest reaches fdesetup, which reads the account from it.
+        let input = password + "\n" + """
+            <?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>\
+            <key>Username</key><string>\(escaped(target.user))</string>\
+            <key>Password</key><string>\(escaped(password))</string></dict></plist>
+            """
+        let command = """
+            sudo -S -p '' sh -c 'if [ "$(fdesetup supportsauthrestart)" = true ] && fdesetup isactive >/dev/null; \
+            then echo coming-back-logged-in; fdesetup authrestart -delayminutes 0 -inputplist; \
+            else echo plain-restart; shutdown -r now; fi'
+            """
+        let result = run(
+            "/usr/bin/ssh", ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", target.destination, command], input: input,
+            timeoutSeconds: 30)
+        if result.output.contains("coming-back-logged-in") {
+            return "\(server.name) is restarting and will come back unlocked and logged in, usually within two minutes"
+        }
+        if result.output.contains("plain-restart") {
+            return "\(server.name) is restarting; after it comes back, its disk needs unlocking (unlock_disk)"
+        }
+        if result.output.contains("incorrect password") || result.output.contains("Sorry, try again") {
+            return "\(server.name) refused the saved password for sudo"
+        }
+        return "Could not restart \(server.name): \(result.output.trimmingCharacters(in: .whitespacesAndNewlines).prefix(300))"
+    }
+
     /// Opens macOS Screen Sharing to a server, to log in at its login window.
     func openScreenSharing(_ server: KnownServer) {
         guard let target = Self.target(for: server, preferLocal: true) else { return }
@@ -262,6 +314,15 @@ final class SSHAccess {
     /// saved password: Convoy, started by ssh with `CONVOY_ASKPASS_SERVER` set, reads it from the
     /// keychain and prints it, so it is never written anywhere or put on a command line.
     private static func run(_ tool: String, _ arguments: [String], askingPasswordFor serverID: String? = nil) -> (succeeded: Bool, output: String) {
+        let result = run(tool, arguments, askingPasswordFor: serverID, timeoutSeconds: 120)
+        return (result.status == 0, result.output)
+    }
+
+    /// Runs a command, giving it `input` on standard input, and stops it after `timeoutSeconds`.
+    private static func run(
+        _ tool: String, _ arguments: [String], askingPasswordFor serverID: String? = nil, input: String? = nil,
+        timeoutSeconds: Double
+    ) -> (status: Int32, output: String) {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: tool)
         process.arguments = arguments
@@ -276,11 +337,23 @@ final class SSHAccess {
         let output = Pipe()
         process.standardOutput = output
         process.standardError = output
-        process.standardInput = FileHandle.nullDevice
-        guard (try? process.run()) != nil else { return (false, "") }
-        let data = output.fileHandleForReading.readDataToEndOfFile()
+        let feed = input.map { _ in Pipe() }
+        process.standardInput = feed ?? FileHandle.nullDevice
+        guard (try? process.run()) != nil else { return (-1, "") }
+        if let feed, let input {
+            feed.fileHandleForWriting.write(Data(input.utf8))
+            try? feed.fileHandleForWriting.close()
+        }
+        let stopper = DispatchWorkItem { if process.isRunning { process.terminate() } }
+        DispatchQueue.global().asyncAfter(deadline: .now() + timeoutSeconds, execute: stopper)
+        // Read as it comes, so a chatty command cannot fill the pipe and stall; keep at most 200 kB.
+        var data = Data()
+        while case let chunk = output.fileHandleForReading.availableData, !chunk.isEmpty {
+            if data.count < 200_000 { data.append(chunk.prefix(200_000 - data.count)) }
+        }
         process.waitUntilExit()
-        return (process.terminationStatus == 0, String(decoding: data, as: UTF8.self))
+        stopper.cancel()
+        return (process.terminationStatus, String(decoding: data, as: UTF8.self))
     }
 
     /// Opens a script in this Mac's terminal app, as double-clicking a .command file does.

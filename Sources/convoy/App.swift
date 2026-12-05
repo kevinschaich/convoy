@@ -69,12 +69,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if isServer {
             viewers.values.forEach { $0.window.close() }
             ServerDirectory.shared.stop()
+            MCPServer.shared.stop()
             Server.shared.start()
             // A server starts with its user's login, so after a restart it is back once someone logs in.
             try? SMAppService.mainApp.register()
         } else {
             Server.shared.stop()
             ServerDirectory.shared.start()
+            MCPServer.shared.start()
             // Once the servers have answered: which of them this Mac can reach over SSH without a password.
             DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
                 SSHAccess.shared.check(ServerDirectory.shared.entries.map(\.server))
@@ -119,6 +121,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         menu.addItem(.separator())
+        if !isServer {
+            let agents = NSMenuItem(title: "Copy MCP Setup for AI Agents", action: #selector(copyAgentSetup), keyEquivalent: "")
+            agents.target = self
+            agents.toolTip = "Copies the command that adds Convoy to Claude Code; the address alone works in other agents"
+            menu.addItem(agents)
+        }
         let serverItem = NSMenuItem(title: "Server Mode", action: #selector(toggleServer), keyEquivalent: "")
         serverItem.target = self
         serverItem.state = isServer ? .on : .off
@@ -141,6 +149,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
         item.isEnabled = false
         return item
+    }
+
+    /// Puts the command that gives an AI agent Convoy's tools on the clipboard.
+    @objc private func copyAgentSetup() {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString("claude mcp add --transport http convoy \(MCPServer.shared.address)", forType: .string)
     }
 
     @objc private func toggleServer() {

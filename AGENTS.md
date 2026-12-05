@@ -25,6 +25,8 @@ windows. It is listed on kevinschaich.com as a README-only project (`"demo": fal
 - Both: `Encryption.swift` (TLS and certificate pinning), `SavedPasswords.swift` (keychain).
 - One app at a time: `PinnedApps.swift` (Dock shortcuts, which are copies of Convoy told which app to
   open), `AppWindows.swift` (finding and resizing the app's window on the server).
+- AI agents: `MCPServer.swift` (the MCP server on 127.0.0.1:48230 behind a token, and its tools),
+  `AgentAccess.swift` (one agent connection per server: screenshots and input).
 - Files: `DropPerformer.swift` (holding and dropping a real drag on the server).
 - SSH: `SSHAccess.swift` (checks, sessions, key setup, unlocking a disk after a restart),
   `ScreenSharingLogin.swift` (logging a Mac in at its login window by typing through its own Screen
@@ -52,6 +54,11 @@ windows. It is listed on kevinschaich.com as a README-only project (`"demo": fal
   type there (macOS 26.6.2 and later). Its control request and encrypted key events are undocumented
   and follow the open-source noVNC-ARD client; if they stop working, Log In falls back to opening
   Screen Sharing. Unlocking and logging in try once each, so a wrong password costs one attempt.
+- An agent connection (`StreamMode.agent`) sees the main display and may send input beside a viewer,
+  never taking over. While a server's screen is locked, agents get nothing but unlock_screen: anything
+  typed would land in the password field.
+- The MCP server listens on this Mac only, behind a random token in its path, and refuses requests
+  from web pages (Origin). Keep it that way: its tools run commands on every server.
 - A saved password is read only by Convoy itself. ssh gets it by starting Convoy as its askpass
   program (`CONVOY_ASKPASS_SERVER`); it is never written to a file or put on a command line.
 

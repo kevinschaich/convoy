@@ -29,6 +29,11 @@ other, click its live tile in the menu to open it in a window.
   server's lock screen for you. It stays in your Mac's keychain.
 - **SSH from the menu.** Each server's tile offers **New SSH Session** in your terminal app, or
   **Set Up SSH** if this Mac's key isn't on it yet.
+- **Let AI agents use your Macs.** Convoy runs an MCP server on your Mac. Choose **Copy MCP Setup for
+  AI Agents** in its menu and paste the command into a terminal to add it to Claude Code; other agents
+  take the address in it. Agents can see each Mac's screen, click, type and press keys there, run
+  commands over SSH, and restart, unlock and log in a Mac. Only your Mac can reach it, and nothing is
+  typed at a locked screen except its saved password.
 - **Bring a server back after a restart.** A FileVault Mac on macOS 26 or later waits after a restart
   until its disk is unlocked. **Unlock Disk** under its tile unlocks it over SSH and, with its password
   remembered, logs it in, and Convoy starts there by itself. This needs Remote Login and Screen

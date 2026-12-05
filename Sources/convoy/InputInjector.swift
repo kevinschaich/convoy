@@ -19,6 +19,10 @@ final class InputInjector {
 
     func inject(_ event: InputEvent) {
         switch event.kind {
+        case .text:
+            // Typing reads the keyboard layout, which is done on the main queue.
+            guard let text = event.text else { return }
+            DispatchQueue.main.async { self.typeAsKeys(text, pressingReturn: false) }
         case .mouseMove:
             postMouse(event, type: moveType())
         case .mouseDown:

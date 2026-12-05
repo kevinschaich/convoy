@@ -66,6 +66,9 @@ enum StreamMode: String, Codable {
     case display
     /// A small, slow picture for the menu's tiles. Never changes the server's displays or takes control.
     case preview
+    /// An AI agent working through Convoy: sees the server's main display as it is, at a modest size
+    /// and rate, and may use its mouse and keyboard, beside any viewer rather than taking over from it.
+    case agent
 }
 
 /// How much the picture may be compressed. Lossless reproduces every pixel and uses whatever that
@@ -245,6 +248,8 @@ struct Notice: Codable {
 struct InputEvent: Codable {
     enum Kind: String, Codable {
         case mouseMove, mouseDown, mouseUp, scroll, keyDown, keyUp, flagsChanged
+        /// `text` typed key by key.
+        case text
     }
 
     var kind: Kind
@@ -257,6 +262,7 @@ struct InputEvent: Codable {
     var deltaY: Double = 0
     var keyCode: Int = 0
     var flags: UInt64 = 0
+    var text: String?
 }
 
 struct FrameHeader {

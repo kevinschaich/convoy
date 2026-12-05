@@ -253,6 +253,13 @@ final class ViewerConnection {
         }
     }
 
+    /// Asks the server for a whole new picture, as it sends one only when the screen changes.
+    func requestPicture() {
+        queue.async {
+            if self.greeted { self.link?.send(.keyframeRequest) }
+        }
+    }
+
     /// Has the server type this password at its lock screen.
     func unlock(with password: String) {
         queue.async {

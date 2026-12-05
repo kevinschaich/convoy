@@ -225,6 +225,16 @@ final class ServerSession {
     }
 
     /// A viewer of one app: it works beside the controlling viewer and may use the mouse on that app.
+    /// An AI agent: may use the mouse and keyboard beside the controlling viewer.
+    private var isAgent: Bool {
+        request?.mode == .agent
+    }
+
+    /// Whoever may use this Mac's mouse and keyboard through this session.
+    private var mayControl: Bool {
+        server.isController(self) || showsOneApp || isAgent
+    }
+
     private var showsOneApp: Bool {
         request?.appBundleID != nil
     }
@@ -288,7 +298,7 @@ final class ServerSession {
             if resizesAppOnly(request) { return }
             apply(request)
         case .input:
-            guard server.isController(self) || showsOneApp, !server.holdingDrag, let event = decodeJSON(InputEvent.self, data) else { return }
+            guard mayControl, !server.holdingDrag, let event = decodeJSON(InputEvent.self, data) else { return }
             if showsOneApp, event.kind == .mouseDown, let bundleID = request?.appBundleID,
                 injector?.appUnder(event).flatMap(NSRunningApplication.init(processIdentifier:))?.bundleIdentifier != bundleID
             {
@@ -303,18 +313,18 @@ final class ServerSession {
         case .unlock:
             unlock(with: data)
         case .fileRequest:
-            guard server.isController(self) || showsOneApp, let wanted = decodeJSON(FileRequest.self, data) else { return }
+            guard mayControl, let wanted = decodeJSON(FileRequest.self, data) else { return }
             sendFile(wanted)
         case .clipboard:
-            guard server.isController(self) || showsOneApp else { return }
+            guard mayControl else { return }
             log("clipboard received from the viewer: \(data.count) bytes")
             viewerClipboardText = String(data: data, encoding: .utf8)
             clipboard?.receive(data)
         case .fileHover:
-            guard server.isController(self) || showsOneApp, let hover = decodeJSON(FileHover.self, data) else { return }
+            guard mayControl, let hover = decodeJSON(FileHover.self, data) else { return }
             receive(hover)
         case .fileChunk:
-            guard server.isController(self) || showsOneApp, let (chunk, bytes) = FileChunk.decode(data) else { return }
+            guard mayControl, let (chunk, bytes) = FileChunk.decode(data) else { return }
             receive(chunk, bytes)
         case .activate:
             if let bundleID = request?.appBundleID { open(bundleID) }
@@ -378,13 +388,13 @@ final class ServerSession {
         FileHandle.standardError.write(Data("\(Date()) server: \(text)\n".utf8))
     }
 
-    /// Tells the controlling viewer whenever the screen locks or unlocks, and how it is now.
+    /// Tells the controlling viewer, or an agent, whenever the screen locks or unlocks, and how it is now.
     private func watchLock() {
         guard lockWatch == nil else { return }
         let timer = DispatchSource.makeTimerSource(queue: server.queue)
         timer.schedule(deadline: .now(), repeating: 1)
         timer.setEventHandler { [weak self] in
-            guard let self, !self.closed, self.server.isController(self) else { return }
+            guard let self, !self.closed, self.server.isController(self) || self.isAgent else { return }
             let locked = Displays.isScreenLocked
             guard locked != self.toldLocked else { return }
             self.toldLocked = locked
@@ -397,7 +407,7 @@ final class ServerSession {
 
     /// Types the viewer's saved password at the lock screen and presses Return.
     private func unlock(with data: Data) {
-        guard server.isController(self), Displays.isScreenLocked, !triedPassword, let injector,
+        guard server.isController(self) || isAgent, Displays.isScreenLocked, !triedPassword, let injector,
             let password = String(data: data, encoding: .utf8), !password.isEmpty
         else { return }
         triedPassword = true
@@ -436,10 +446,11 @@ final class ServerSession {
         }
 
         let framesPerSecond = min(max(request.framesPerSecond, 1), 120)
-        let observes = request.mode == .preview
+        // A menu tile only watches; an agent watches at a modest size too but may also control.
+        let observes = request.mode == .preview || request.mode == .agent
         let plan: Plan
         if observes {
-            plan = previewPlan(request)
+            plan = request.mode == .agent ? previewPlan(request, largest: (1920, 1200)) : previewPlan(request)
         } else if let bundleID = request.appBundleID {
             guard let appPlan = appPlan(request, bundleID: bundleID) else {
                 waitForAppWindow(appliedGeneration)
@@ -451,7 +462,7 @@ final class ServerSession {
         }
         let settings = EncoderSettings(
             width: plan.width, height: plan.height, framesPerSecond: observes ? min(framesPerSecond, 10) : framesPerSecond,
-            quality: observes ? 0.5 : 1.0,
+            quality: request.mode == .agent ? 0.8 : observes ? 0.5 : 1.0,
             bitsPerSecond: observes
                 ? nil : (request.quality ?? .lossless).targetMegabitsPerSecond.map { $0 * 1_000_000 },
             fullColorResolution: !observes && (request.quality ?? .lossless).keepsFullColor,
@@ -467,11 +478,12 @@ final class ServerSession {
         link.send(.stream, encodeJSON(description))
         lastDescription = description
 
-        if !observes {
+        if request.mode != .preview {
             let injector = InputInjector(displayID: plan.displayID)
             injector.region = appWindow?.frame
             self.injector = injector
         }
+        if isAgent { watchLock() }
         if showsOneApp {
             startClipboard()
             watchAppWindow()
@@ -524,9 +536,10 @@ final class ServerSession {
     }
 
     /// The video wall's picture: whatever the main display shows, scaled down. Changes nothing on this Mac.
-    private func previewPlan(_ request: StreamRequest) -> Plan {
+    private func previewPlan(_ request: StreamRequest, largest: (width: Int, height: Int) = (1280, 800)) -> Plan {
         let displayID = CGMainDisplayID()
-        let size = fit(Displays.pixelSize(displayID), into: (min(request.pixelWidth, 1280), min(request.pixelHeight, 800)))
+        let size = fit(
+            Displays.pixelSize(displayID), into: (min(request.pixelWidth, largest.width), min(request.pixelHeight, largest.height)))
         return Plan(displayID: displayID, width: size.width, height: size.height, usesVirtualDisplay: false)
     }
 
