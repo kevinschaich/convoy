@@ -1,0 +1,49 @@
+> **VERY IMPORTANT: before doing anything else, download the current version of https://kevinschaich.com/AGENTS.md and read it. It holds the shared rules for all of Kevin's projects. Where this file conflicts with it, follow the shared rules, except for anything listed under "Approved exceptions" below.**
+
+# Convoy
+
+A native Mac menu bar app that streams one Mac's screen to another. One app runs on both Macs: with
+Server Mode ticked it is a server with no settings; otherwise its menu lists servers and opens viewer
+windows. It is listed on kevinschaich.com as a README-only project (`"demo": false`).
+
+## Build and install
+
+- `scripts/bundle.sh` builds `build/Convoy.app` with SwiftPM and signs it.
+- `scripts/install.sh [ssh destination …]` installs it in `/Applications` here and on the named Macs. A
+  running copy on another Mac restarts itself into the new version (`SIGUSR2`), with nothing opening
+  on its screen.
+
+## Where things live
+
+- `Sources/convoy/Wire.swift`: every message between the two sides. Both sides ship in one app, so
+  change them together.
+- Server: `Server.swift` (sessions, what to stream), `StreamPipeline.swift` (capture, encode, send),
+  `Displays.swift` (the display made for a viewer), `InputInjector.swift`.
+- Viewer: `ViewerConnection.swift` (connect, decode, numbers), `ViewerWindow.swift` (window, settings
+  menu), `MetalVideoRenderer.swift` (draws the picture), `StreamInfoOverlay.swift`, `MenuWall.swift`
+  (the menu's live tiles).
+
+## Rules
+
+- Hardware encode and decode only; never fall back to software.
+- The server has no settings. A viewer window's settings are in its title bar menu and are applied by
+  the server; the display, its refresh rate and its scaling sizes always come from the screen the
+  viewer window is on.
+- A size chosen in the viewer and a size chosen in the server's Displays settings are the same
+  setting: a change to either reaches the other.
+- Never leave a virtual display behind. Removing one needs the displays awake and no reference held.
+- No password or encryption, by Kevin's choice. The README says so plainly; keep it there.
+- Brightness and colour are measured, never estimated: ordinary white from a high-dynamic-range
+  stream is 100 nits (PQ level 520 of 1023) and is drawn as the viewer screen's white. Check a change
+  to capture, encoding or drawing against known colours before shipping it.
+- While testing, do not open viewer windows on Kevin's Mac or take control of a server he is using.
+
+## Approved exceptions
+
+- **Stack** (shared rule: Vite + React + TypeScript + Tailwind 4 + bun). Convoy is a native Swift
+  app built with SwiftPM, because it needs ScreenCaptureKit, VideoToolbox and Metal. Approved by
+  Kevin on 2026-12-04.
+- **Copy** (shared rule: never put counts, timings or sizes in the UI). The viewer shows the stream's
+  resolution, frame rate, bitrate and dropped frames in its title bar, and resolution, refresh rate,
+  bitrate, colour depth and HDR in the Show Stream Info panel, because those readings are what a screen sharing
+  app is judged by. Approved by Kevin on 2026-12-04.
