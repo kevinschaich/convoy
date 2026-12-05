@@ -2,7 +2,7 @@
 
 # Convoy
 
-Native Mac-to-Mac screen sharing at 4K120Hz.
+Native Mac-to-Mac screen sharing in 5K, 120 Hz, 10-bit HDR.
 
 ## How it works
 
@@ -13,11 +13,11 @@ other, click its live tile in the menu to open it in a window.
   refresh rate and the same scaling sizes macOS offers for it. A size picked in the server's Displays
   settings shows up in the viewer too.
 - **10-bit HDR, sound, keyboard shortcuts and the clipboard** all come through.
+- **Hardware encoding and decoding** on both Macs, through Apple silicon's media engine.
 - **Quality** is your choice, in the window's settings menu: Lossless sends every pixel untouched and
   needs a fast link; the other tiers aim for about 1000, 500, 250, 50 and 10 Mbit/s.
-- **Show Stream Info** in the same menu puts the resolution, refresh rate, bitrate, colour depth and HDR state
-  over
-  the corner of the picture.
+- **Show Stream Info** in the same menu puts the resolution, frame rate, bitrate, colour depth, HDR
+  state and dropped frames over the corner of the picture.
 - **Finds servers by itself** on the same network or the same Tailscale network, and uses a wired
   connection when both Macs have one.
 

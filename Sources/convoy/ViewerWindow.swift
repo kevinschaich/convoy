@@ -472,9 +472,9 @@ final class ViewerWindowController: NSObject, NSWindowDelegate {
             + (stats.pathName.isEmpty ? "" : " · \(stats.pathName)")
         statsLabel.stringValue = statsText
         infoOverlay.show(
-            pixelWidth: stream.pixelWidth, pixelHeight: stream.pixelHeight, refreshHertz: stream.framesPerSecond,
+            pixelWidth: stream.pixelWidth, pixelHeight: stream.pixelHeight, framesPerSecond: stats.framesPerSecond,
             megabitsPerSecond: stats.megabitsPerSecond, bitsPerColor: stream.bitsPerColor,
-            highDynamicRange: stream.highDynamicRange)
+            highDynamicRange: stream.highDynamicRange, droppedFrames: dropped)
 
         let line = String(
             format: "%@ | shown %d, skipped late %d | delay %.0f ms | display %.0f Hz%@ | encode %.1f ms | decode %.1f ms"

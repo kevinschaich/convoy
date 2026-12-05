@@ -44,6 +44,6 @@ windows. It is listed on kevinschaich.com as a README-only project (`"demo": fal
   app built with SwiftPM, because it needs ScreenCaptureKit, VideoToolbox and Metal. Approved by
   Kevin on 2026-12-04.
 - **Copy** (shared rule: never put counts, timings or sizes in the UI). The viewer shows the stream's
-  resolution, frame rate, bitrate and dropped frames in its title bar, and resolution, refresh rate,
-  bitrate, colour depth and HDR in the Show Stream Info panel, because those readings are what a screen sharing
+  resolution, frame rate, bitrate and dropped frames in its title bar, and resolution, frame rate,
+  bitrate, colour depth, HDR and dropped frames in the Show Stream Info panel, because those readings are what a screen sharing
   app is judged by. Approved by Kevin on 2026-12-04.

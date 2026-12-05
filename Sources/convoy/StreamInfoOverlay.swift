@@ -1,13 +1,14 @@
 import AppKit
 
-/// A small panel over the bottom-left corner of the picture with the stream's resolution, refresh
-/// rate, bitrate, colour depth and whether it is high dynamic range. Clicks pass through it to the picture.
+/// A small panel over the bottom-left corner of the picture with the stream's resolution, frame
+/// rate, bitrate, colour depth, whether it is high dynamic range, and frames dropped. Clicks pass through it to the picture.
 final class StreamInfoOverlay: NSView {
     private let resolution = StreamInfoOverlay.valueLabel()
-    private let refresh = StreamInfoOverlay.valueLabel()
+    private let frameRate = StreamInfoOverlay.valueLabel()
     private let bitrate = StreamInfoOverlay.valueLabel()
     private let colorDepth = StreamInfoOverlay.valueLabel()
     private let dynamicRange = StreamInfoOverlay.valueLabel()
+    private let dropped = StreamInfoOverlay.valueLabel()
 
     init() {
         super.init(frame: .zero)
@@ -22,8 +23,8 @@ final class StreamInfoOverlay: NSView {
         layer?.zPosition = 10
 
         let readings = [
-            ("Resolution", resolution), ("Refresh", refresh), ("Bitrate", bitrate), ("Color", colorDepth),
-            ("HDR", dynamicRange),
+            ("Resolution", resolution), ("Frame Rate", frameRate), ("Bitrate", bitrate), ("Color", colorDepth),
+            ("HDR", dynamicRange), ("Dropped", dropped),
         ]
         var columns: [NSView] = []
         for (index, reading) in readings.enumerated() {
@@ -47,19 +48,28 @@ final class StreamInfoOverlay: NSView {
         ])
         // Wide enough for any rate, so the panel does not change width as the number does.
         bitrate.widthAnchor.constraint(greaterThanOrEqualToConstant: 96).isActive = true
-        show(pixelWidth: 0, pixelHeight: 0, refreshHertz: 0, megabitsPerSecond: 0, bitsPerColor: 0, highDynamicRange: false)
+        frameRate.widthAnchor.constraint(greaterThanOrEqualToConstant: 62).isActive = true
+        show(
+            pixelWidth: 0, pixelHeight: 0, framesPerSecond: 0, megabitsPerSecond: 0, bitsPerColor: 0,
+            highDynamicRange: false, droppedFrames: 0)
     }
 
     required init?(coder: NSCoder) {
         fatalError("not used")
     }
 
-    func show(pixelWidth: Int, pixelHeight: Int, refreshHertz: Int, megabitsPerSecond: Double, bitsPerColor: Int, highDynamicRange: Bool) {
+    /// `framesPerSecond` is the rate pictures are arriving at now, which falls when the server's
+    /// screen is still; `droppedFrames` counts those skipped or lost since the stream began.
+    func show(
+        pixelWidth: Int, pixelHeight: Int, framesPerSecond: Double, megabitsPerSecond: Double, bitsPerColor: Int,
+        highDynamicRange: Bool, droppedFrames: Int
+    ) {
         resolution.stringValue = pixelWidth > 0 ? "\(pixelWidth) × \(pixelHeight)" : "—"
-        refresh.stringValue = refreshHertz > 0 ? "\(refreshHertz) Hz" : "—"
+        frameRate.stringValue = String(format: "%.0f fps", framesPerSecond)
         bitrate.stringValue = StreamInfoOverlay.bitrateText(megabitsPerSecond)
         colorDepth.stringValue = bitsPerColor > 0 ? "\(bitsPerColor)-bit" : "—"
         dynamicRange.stringValue = highDynamicRange ? "On" : "Off"
+        dropped.stringValue = "\(droppedFrames)"
         dynamicRange.textColor = NSColor(white: 1, alpha: highDynamicRange ? 1 : 0.5)
     }
 
