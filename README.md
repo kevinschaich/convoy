@@ -4,6 +4,8 @@
 
 Native Mac-to-Mac screen sharing in 5K, 120 Hz, 10-bit HDR.
 
+**[Download for Mac →](https://github.com/kevinschaich/convoy/releases/latest)**
+
 ## How it works
 
 One small menu bar app runs on both Macs. Tick **Server Mode** on the Mac you want to reach; on the
@@ -52,7 +54,8 @@ Know before you use it:
 
 ## Run locally
 
-Needs two Apple silicon Macs on macOS 15 or later, and Xcode's Swift toolchain to build.
+Needs two Apple silicon Macs on macOS 15 or later. Download it above, or build it with Xcode's Swift
+toolchain:
 
 ```bash
 scripts/install.sh

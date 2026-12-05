@@ -9,6 +9,9 @@ windows. It is listed on kevinschaich.com as a README-only project (`"demo": fal
 ## Build and install
 
 - `scripts/bundle.sh` builds `build/Convoy.app` with SwiftPM and signs it.
+- Releases: pushing a tag such as `v0.2.0` runs `.github/workflows/release.yml`, which signs with
+  the Developer ID certificate, has Apple notarize the app and publishes it as a GitHub release. Its
+  secrets are listed at the top of the workflow.
 - `scripts/install.sh [ssh destination …]` installs it in `/Applications` here and on the named Macs. A
   running copy on another Mac restarts itself into the new version (`SIGUSR2`), with nothing opening
   on its screen.

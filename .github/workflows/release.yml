@@ -1,0 +1,85 @@
+# Builds Convoy, signs it with the Developer ID certificate, has Apple notarize it and publishes it as
+# a GitHub release. Runs for a pushed tag such as v0.2.0, or by hand with a version.
+#
+# Secrets: DEVELOPER_ID_P12 (the Developer ID Application certificate and key, exported as .p12 and
+# base64-encoded), DEVELOPER_ID_P12_PASSWORD, and for notarization an App Store Connect API key:
+# NOTARY_KEY (the .p8 file's contents), NOTARY_KEY_ID and NOTARY_ISSUER_ID.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to publish, such as 0.2.0"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The build number is the commit count, so the whole history is needed.
+          fetch-depth: 0
+
+      - name: Work out the version
+        run: echo "VERSION=${INPUT_VERSION:-${GITHUB_REF_NAME#v}}" >> "$GITHUB_ENV"
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+
+      - name: Put the Developer ID certificate in a keychain of its own
+        env:
+          DEVELOPER_ID_P12: ${{ secrets.DEVELOPER_ID_P12 }}
+          DEVELOPER_ID_P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          keychain_password=$(uuidgen)
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          print -r -- "$DEVELOPER_ID_P12" | base64 --decode > "$RUNNER_TEMP/developer-id.p12"
+          security import "$RUNNER_TEMP/developer-id.p12" -k "$keychain" -P "$DEVELOPER_ID_P12_PASSWORD" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/developer-id.p12"
+          security set-key-partition-list -S apple-tool:,apple: -k "$keychain_password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+        shell: zsh {0}
+
+      - name: Build and sign
+        run: CONVOY_VERSION="$VERSION" scripts/bundle.sh
+
+      - name: Notarize and staple
+        env:
+          NOTARY_KEY: ${{ secrets.NOTARY_KEY }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
+        run: |
+          print -r -- "$NOTARY_KEY" > "$RUNNER_TEMP/notary.p8"
+          ditto -c -k --keepParent build/Convoy.app "$RUNNER_TEMP/Convoy.zip"
+          xcrun notarytool submit "$RUNNER_TEMP/Convoy.zip" --key "$RUNNER_TEMP/notary.p8" --key-id "$NOTARY_KEY_ID" \
+            --issuer "$NOTARY_ISSUER_ID" --wait --timeout 30m --output-format json > "$RUNNER_TEMP/notary.json" || true
+          submission=$(plutil -extract id raw "$RUNNER_TEMP/notary.json")
+          status=$(plutil -extract status raw "$RUNNER_TEMP/notary.json")
+          if [[ $status != Accepted ]]; then
+            print -r -- "Notarization: $status"
+            xcrun notarytool log "$submission" --key "$RUNNER_TEMP/notary.p8" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER_ID"
+            exit 1
+          fi
+          rm "$RUNNER_TEMP/notary.p8"
+          xcrun stapler staple build/Convoy.app
+          # What a downloaded copy will meet: Gatekeeper's verdict on the stapled app.
+          spctl --assess --type execute --verbose=2 build/Convoy.app
+          ditto -c -k --keepParent build/Convoy.app "Convoy-$VERSION.zip"
+        shell: zsh {0}
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v$VERSION" "Convoy-$VERSION.zip" --title "Convoy $VERSION" --generate-notes \
+            --target "$GITHUB_SHA"
