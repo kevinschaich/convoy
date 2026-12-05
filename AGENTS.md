@@ -9,9 +9,11 @@ windows. It is listed on kevinschaich.com as a README-only project (`"demo": fal
 ## Build and install
 
 - `scripts/bundle.sh` builds `build/Convoy.app` with SwiftPM and signs it.
-- Releases: pushing a tag such as `v0.2.0` runs `.github/workflows/release.yml`, which signs with
-  the Developer ID certificate, has Apple notarize the app and publishes it as a GitHub release. Its
-  secrets are listed at the top of the workflow.
+- Releases: pushing a tag such as `v0.2.0` runs `.github/workflows/release.yml`, which builds for
+  Apple silicon and publishes `Convoy-<version>.zip` as a GitHub release. For now it is unsigned
+  (ad-hoc) and the README tells people how to clear the quarantine; Developer ID signing and
+  notarization return once Kevin's Apple account allows it (`scripts/bundle.sh` already prefers a
+  Developer ID identity and signs with the hardened runtime).
 - `scripts/install.sh [ssh destination …]` installs it in `/Applications` here and on the named Macs. A
   running copy on another Mac restarts itself into the new version (`SIGUSR2`), with nothing opening
   on its screen.

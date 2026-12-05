@@ -52,10 +52,30 @@ Know before you use it:
   future macOS may change it. A monitor or KVM attached to the server shows the same picture while
   you're connected, and goes back to normal when you disconnect.
 
+## Install
+
+Convoy runs on Apple silicon Macs with macOS 15 or later. Install it on each Mac you want to use.
+
+1. [Download the latest release](https://github.com/kevinschaich/convoy/releases/latest) and unzip it.
+2. Move **Convoy** to your Applications folder.
+3. This release isn't signed by Apple yet, so macOS refuses to open it. Let it through once, in
+   Terminal:
+
+   ```bash
+   xattr -dr com.apple.quarantine /Applications/Convoy.app
+   ```
+
+   Or open Convoy, click **Done**, then go to System Settings › Privacy & Security and click
+   **Open Anyway**.
+4. Open Convoy. On a Mac you want to reach, tick **Server Mode** in its menu and allow Screen
+   Recording and Accessibility when macOS asks.
+
+Until releases are signed, each update counts as a new app to macOS: it asks for Screen Recording and
+Accessibility again, and your keychain asks once before Convoy can use a saved password.
+
 ## Run locally
 
-Needs two Apple silicon Macs on macOS 15 or later. Download it above, or build it with Xcode's Swift
-toolchain:
+To build it yourself instead, you need Xcode's Swift toolchain:
 
 ```bash
 scripts/install.sh
