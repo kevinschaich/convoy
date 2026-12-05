@@ -814,12 +814,6 @@ final class ServerSession {
         else { return nil }
         let panel = (width: even(min(max(request.pixelWidth, 1280), 7680)), height: even(min(max(request.pixelHeight, 720), 4320)))
         let scale = request.retina == false ? 1 : 2
-        guard Displays.hasNoMonitor else {
-            let displayID = CGMainDisplayID()
-            let native = Displays.pixelSize(displayID)
-            let size = fit(native, into: (min(panel.width, native.width), min(panel.height, native.height)))
-            return Plan(displayID: displayID, width: size.width, height: size.height, usesVirtualDisplay: false)
-        }
         // The list holds the Retina sizes. macOS adds the one-to-one sizes, the native resolution
         // among them, by itself.
         let retinaSizes = sizes.filter { $0[0] * 2 <= 7680 && $0[1] * 2 <= 4320 }
@@ -830,6 +824,9 @@ final class ServerSession {
             notify("\(Server.computerName) could not create a \(pointWidth)×\(pointHeight) display; showing its own display")
             return ownDisplayPlan()
         }
+        // Even with a monitor or a KVM attached, the viewer gets a display made for it; the monitor
+        // shows the same picture meanwhile.
+        Displays.mirrorMonitors(onto: displayID)
         return Plan(displayID: displayID, width: panel.width, height: panel.height, usesVirtualDisplay: true)
     }
 

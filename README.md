@@ -41,8 +41,9 @@ Know before you use it:
   on the network can connect to it and control it, so use it only on networks you trust. Each
   server makes its own certificate; a viewer remembers it the first time it connects, and refuses
   that server if it later shows a different one.
-- A server with no monitor attached gets a display made for the viewer, through a macOS interface
-  Apple does not document, so a future macOS may change it.
+- A server gets a display made for the viewer, through a macOS interface Apple does not document, so a
+  future macOS may change it. A monitor or KVM attached to the server shows the same picture while
+  you're connected, and goes back to normal when you disconnect.
 
 ## Run locally
 

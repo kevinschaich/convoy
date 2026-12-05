@@ -34,9 +34,29 @@ enum Displays {
         CGDisplayVendorNumber(id) == 0x756E_6B6E && CGDisplayModelNumber(id) == 0x7669_7274
     }
 
-    /// True when no real monitor is attached: only macOS's stand-in or our own virtual display is online.
-    static var hasNoMonitor: Bool {
-        online().allSatisfy { isPlaceholder($0) || isOurs($0) }
+    /// Has every monitor attached to this Mac (a KVM's included) show the same picture as `master`,
+    /// so while a viewer is on, the desktop is that one display: no window can sit on a monitor the
+    /// viewer cannot see. macOS's stand-in display on a Mac with nothing attached is left alone.
+    static func mirrorMonitors(onto master: CGDirectDisplayID) {
+        let monitors = online().filter { $0 != master && !isOurs($0) && !isPlaceholder($0) && CGDisplayMirrorsDisplay($0) != master }
+        guard !monitors.isEmpty else { return }
+        configureMirroring(monitors, onto: master)
+    }
+
+    /// Gives back each monitor showing `master`'s picture its own desktop.
+    static func stopMirroring(onto master: CGDirectDisplayID) {
+        let monitors = online().filter { CGDisplayMirrorsDisplay($0) == master }
+        guard !monitors.isEmpty else { return }
+        configureMirroring(monitors, onto: kCGNullDirectDisplay)
+    }
+
+    private static func configureMirroring(_ monitors: [CGDirectDisplayID], onto master: CGDirectDisplayID) {
+        var configuration: CGDisplayConfigRef?
+        guard CGBeginDisplayConfiguration(&configuration) == .success else { return }
+        for monitor in monitors { CGConfigureDisplayMirrorOfDisplay(configuration, monitor, master) }
+        if CGCompleteDisplayConfiguration(configuration, .forSession) != .success {
+            FileHandle.standardError.write(Data("convoy: could not change display mirroring\n".utf8))
+        }
     }
 
     /// True while this Mac shows its lock screen.
@@ -186,6 +206,7 @@ enum VirtualScreen {
             flushLeftovers()
             return
         }
+        Displays.stopMirroring(onto: id)
         // Dropping the last reference is what removes the display, so nothing here may keep one.
         display = nil
         shape = nil
