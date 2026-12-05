@@ -1,4 +1,5 @@
 import AppKit
+import ServiceManagement
 
 /// The whole app: a menu bar item. Its menu shows the servers as live tiles and one checkbox, Server
 /// Mode. Checked, this Mac is a server and has nothing else to set. Each viewer window carries its own
@@ -20,11 +21,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private var isServer: Bool {
-        get { options.forceServer || UserDefaults.standard.bool(forKey: "serverMode") }
+        get { PinnedApps.launch == nil && (options.forceServer || UserDefaults.standard.bool(forKey: "serverMode")) }
         set { UserDefaults.standard.set(newValue, forKey: "serverMode") }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if let pinned = PinnedApps.launch {
+            startAsShortcut(to: pinned.app, on: pinned.server)
+            return
+        }
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         menu.delegate = self
         installMainMenu()
@@ -33,7 +38,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         Server.shared.onChange = { [weak self] in self?.updateIcon() }
         applyMode()
+        // A moment later, when the servers this Mac knows have been read.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+            let servers = ServerDirectory.shared.entries.map(\.server)
+            DispatchQueue.global(qos: .utility).async { PinnedApps.refreshShortcuts(knownServers: servers) }
+        }
+    }
 
+    /// This copy of Convoy is a Dock shortcut to one app on a server: it shows that app in a window
+    /// and nothing else, with no menu bar item, and quits when the window closes.
+    private func startAsShortcut(to app: PinnedApp, on server: KnownServer) {
+        // Quality, sound and the measured connection speed are the ones chosen in Convoy itself.
+        UserDefaults.standard.addSuite(named: "com.kevinschaich.Convoy")
+        KeyboardGrab.shared.asksForAccess = false
+        installMainMenu()
+        if let icon = PinnedApps.icon(for: app, on: server) { NSApp.applicationIconImage = icon }
+        ServerDirectory.shared.start()
+        openViewer(server, app: app)
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -49,9 +70,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             viewers.values.forEach { $0.window.close() }
             ServerDirectory.shared.stop()
             Server.shared.start()
+            // A server starts with its user's login, so after a restart it is back once someone logs in.
+            try? SMAppService.mainApp.register()
         } else {
             Server.shared.stop()
             ServerDirectory.shared.start()
+            // Once the servers have answered: which of them this Mac can reach over SSH without a password.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
+                SSHAccess.shared.check(ServerDirectory.shared.entries.map(\.server))
+            }
         }
         updateIcon()
     }
@@ -103,6 +130,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func menuWillOpen(_ menu: NSMenu) {
         wall?.start()
+        if !isServer { SSHAccess.shared.check(ServerDirectory.shared.entries.map(\.server), unlessCheckedWithin: 30) }
     }
 
     func menuDidClose(_ menu: NSMenu) {
@@ -117,6 +145,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func toggleServer() {
         isServer.toggle()
+        if !isServer { try? SMAppService.mainApp.unregister() }
         applyMode()
     }
 
@@ -124,18 +153,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NSApp.terminate(nil)
     }
 
-    private func openViewer(_ server: KnownServer) {
-        if let existing = viewers[server.id] {
+    private func openViewer(_ server: KnownServer, app: PinnedApp? = nil) {
+        let key = server.id + (app.map { "|" + $0.bundleID } ?? "")
+        if let existing = viewers[key] {
             existing.show()
             return
         }
-        let viewer = ViewerWindowController(server: server, settings: options.settings)
+        let viewer = ViewerWindowController(server: server, app: app, settings: options.settings)
         viewer.onClose = { [weak self] in
             guard let self else { return }
-            self.viewers.removeValue(forKey: server.id)
-            if self.viewers.isEmpty { NSApp.setActivationPolicy(.accessory) }
+            self.viewers.removeValue(forKey: key)
+            guard self.viewers.isEmpty else { return }
+            if PinnedApps.launch != nil {
+                NSApp.terminate(nil)
+            } else {
+                NSApp.setActivationPolicy(.accessory)
+            }
         }
-        viewers[server.id] = viewer
+        viewers[key] = viewer
         // With a viewer window open this is an ordinary app, in the Dock and in ⌘Tab, so the window can be
         // found again after switching away. With none it goes back to being only a menu bar item.
         NSApp.setActivationPolicy(.regular)

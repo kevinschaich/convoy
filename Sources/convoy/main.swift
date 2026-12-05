@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 
 setvbuf(stdout, nil, _IOLBF, 0)
+if SSHAccess.answerPasswordQuestion() { exit(0) }
 let arguments = Array(CommandLine.arguments.dropFirst())
 
 var options = AppDelegate.LaunchOptions()

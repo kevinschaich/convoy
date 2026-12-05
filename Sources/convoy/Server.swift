@@ -8,12 +8,12 @@ final class Server {
     static let shared = Server()
 
     /// A stable identity for this install, so a viewer recognises the same server on any address.
-    static let identity: String = {
+    static var identity: String {
         if let saved = UserDefaults.standard.string(forKey: "serverIdentity") { return saved }
         let created = UUID().uuidString
         UserDefaults.standard.set(created, forKey: "serverIdentity")
         return created
-    }()
+    }
 
     static var computerName: String {
         Host.current().localizedName ?? ProcessInfo.processInfo.hostName
@@ -31,8 +31,14 @@ final class Server {
     private(set) var viewerCount = 0
     private(set) var problem: String?
     private var running = false
+    private var frontAppObserver: NSObjectProtocol?
 
     func start() {
+        if frontAppObserver == nil {
+            frontAppObserver = NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+            ) { [weak self] _ in self?.announceFrontApp() }
+        }
         queue.async {
             guard !self.running else { return }
             self.running = true
@@ -76,7 +82,12 @@ final class Server {
             report()
             return
         }
-        guard let listener = try? NWListener(using: LinkParameters.tcp, on: port) else {
+        guard let identity = Encryption.serverIdentity else {
+            problem = "could not make the certificate it encrypts with"
+            report()
+            return
+        }
+        guard let listener = try? NWListener(using: LinkParameters.server(identity), on: port) else {
             listen(on: candidate + 1)
             return
         }
@@ -113,10 +124,9 @@ final class Server {
 
     func sessionClosed(_ session: ServerSession) {
         sessions.removeValue(forKey: ObjectIdentifier(session))
-        if controller === session {
-            controller = nil
-            VirtualScreen.remove()
-        }
+        if controller === session { controller = nil }
+        // The display made for viewers goes once nobody is looking at it.
+        if !sessions.values.contains(where: \.usesDisplay) { VirtualScreen.remove() }
         if sessions.isEmpty { awake.release() }
         report()
     }
@@ -131,6 +141,40 @@ final class Server {
 
     func isController(_ session: ServerSession) -> Bool {
         controller === session
+    }
+
+    /// True while a drag is being held on this Mac for a viewer. Every viewer's mouse and keyboard
+    /// wait meanwhile: the drag is carried by the same mouse they would be moving.
+    var holdingDrag = false
+
+    var hasController: Bool {
+        controller != nil
+    }
+
+    /// Tells the controlling viewer which app is in front, so it can offer a shortcut to it.
+    func announceFrontApp() {
+        DispatchQueue.main.async {
+            guard let running = NSWorkspace.shared.frontmostApplication, let bundleID = running.bundleIdentifier,
+                bundleID != Bundle.main.bundleIdentifier
+            else { return }
+            let app = RemoteApp(
+                bundleID: bundleID, name: running.localizedName ?? bundleID, iconPNG: running.icon.flatMap(Server.png))
+            self.queue.async { self.controller?.send(app) }
+        }
+    }
+
+    /// An icon as a 256-pixel PNG.
+    private static func png(_ icon: NSImage) -> Data? {
+        let size = 256
+        guard let bitmap = NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: size, pixelsHigh: size, bitsPerSample: 8, samplesPerPixel: 4,
+            hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)
+        else { return nil }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
+        icon.draw(in: NSRect(x: 0, y: 0, width: size, height: size))
+        NSGraphicsContext.restoreGraphicsState()
+        return bitmap.representation(using: .png, properties: [:])
     }
 
     private func report() {
@@ -148,10 +192,46 @@ final class ServerSession {
     private var injector: InputInjector?
     private var clipboard: ClipboardSync?
     private var viewerClipboardText: String?
+    /// The screen's locked state as last told to the viewer, and whether the saved password has been
+    /// tried since it locked: it is tried once, so a wrong one cannot lock the account out.
+    private var lockWatch: DispatchSourceTimer?
+    private var toldLocked: Bool?
+    private var triedPassword = false
     private var displayWatch: DispatchSourceTimer?
     private var generation = 0
     private var retryCount = 0
     private var closed = false
+    /// For a viewer of one app: the window being shown, the app that was opened for it, and what the
+    /// viewer was last told about the picture.
+    private var appWindow: AppWindow?
+    private var openedApp: String?
+    private var appWatch: DispatchSourceTimer?
+    private var appWaitCount = 0
+    private var lastDescription: StreamDescription?
+    /// Files the viewer is holding over the picture: where each will be written here, the one being
+    /// written now, and whether they have been let go.
+    private var hover: (dropID: String, files: [URL])?
+    private var incomingFile: (key: String, handle: FileHandle)?
+    private var hoverReleased = false
+    /// For noticing files being dragged here by the viewer's mouse: the drag pasteboard's count
+    /// when the button went down, when it was last looked at, and the files last offered.
+    private var dragBaseline: Int?
+    private var lastDragCheck = DispatchTime.now()
+    private var offeredFiles: [String: URL] = [:]
+
+    /// True while this viewer is shown a display, as opposed to a menu tile's preview.
+    var usesDisplay: Bool {
+        !closed && request?.mode == .display
+    }
+
+    /// A viewer of one app: it works beside the controlling viewer and may use the mouse on that app.
+    private var showsOneApp: Bool {
+        request?.appBundleID != nil
+    }
+
+    func send(_ app: RemoteApp) {
+        link.send(.frontApp, encodeJSON(app))
+    }
 
     init(link: Link, server: Server) {
         self.link = link
@@ -160,7 +240,7 @@ final class ServerSession {
 
     func start() {
         link.onReady = { [weak self] in
-            self?.link.send(.hello, encodeJSON(Hello(id: Server.identity, name: Server.computerName)))
+            self?.link.send(.hello, encodeJSON(Hello(id: Server.identity, name: Server.computerName, account: NSUserName())))
         }
         link.onMessage = { [weak self] kind, data in
             self?.handle(kind, data)
@@ -184,10 +264,16 @@ final class ServerSession {
         guard !closed else { return }
         closed = true
         displayWatch?.cancel()
+        appWatch?.cancel()
+        lockWatch?.cancel()
         generation += 1
         pipeline?.stop()
         pipeline = nil
         injector?.releaseAll()
+        if hover != nil {
+            server.holdingDrag = false
+            DispatchQueue.main.async { DropPerformer.cancel() }
+        }
         let clipboard = self.clipboard
         DispatchQueue.main.async { clipboard?.stop() }
         server.sessionClosed(self)
@@ -198,19 +284,40 @@ final class ServerSession {
         case .configure:
             guard let request = decodeJSON(StreamRequest.self, data) else { return }
             retryCount = 0
+            appWaitCount = 0
+            if resizesAppOnly(request) { return }
             apply(request)
         case .input:
-            guard server.isController(self), let event = decodeJSON(InputEvent.self, data) else { return }
-            if isPaste(event), Displays.isScreenLocked, let text = viewerClipboardText {
-                injector?.type(text)
+            guard server.isController(self) || showsOneApp, !server.holdingDrag, let event = decodeJSON(InputEvent.self, data) else { return }
+            if showsOneApp, event.kind == .mouseDown, let bundleID = request?.appBundleID,
+                injector?.appUnder(event).flatMap(NSRunningApplication.init(processIdentifier:))?.bundleIdentifier != bundleID
+            {
+                return
+            }
+            if isPaste(event), Displays.isScreenLocked, let text = viewerClipboardText, let injector {
+                DispatchQueue.main.async { injector.typeAsKeys(text, pressingReturn: false) }
                 return
             }
             injector?.inject(event)
+            watchForDraggedFiles(after: event)
+        case .unlock:
+            unlock(with: data)
+        case .fileRequest:
+            guard server.isController(self) || showsOneApp, let wanted = decodeJSON(FileRequest.self, data) else { return }
+            sendFile(wanted)
         case .clipboard:
-            guard server.isController(self) else { return }
+            guard server.isController(self) || showsOneApp else { return }
             log("clipboard received from the viewer: \(data.count) bytes")
             viewerClipboardText = String(data: data, encoding: .utf8)
             clipboard?.receive(data)
+        case .fileHover:
+            guard server.isController(self) || showsOneApp, let hover = decodeJSON(FileHover.self, data) else { return }
+            receive(hover)
+        case .fileChunk:
+            guard server.isController(self) || showsOneApp, let (chunk, bytes) = FileChunk.decode(data) else { return }
+            receive(chunk, bytes)
+        case .activate:
+            if let bundleID = request?.appBundleID { open(bundleID) }
         case .ping:
             var reply = data
             reply.appendBigEndian(hostClockNanoseconds())
@@ -271,6 +378,39 @@ final class ServerSession {
         FileHandle.standardError.write(Data("\(Date()) server: \(text)\n".utf8))
     }
 
+    /// Tells the controlling viewer whenever the screen locks or unlocks, and how it is now.
+    private func watchLock() {
+        guard lockWatch == nil else { return }
+        let timer = DispatchSource.makeTimerSource(queue: server.queue)
+        timer.schedule(deadline: .now(), repeating: 1)
+        timer.setEventHandler { [weak self] in
+            guard let self, !self.closed, self.server.isController(self) else { return }
+            let locked = Displays.isScreenLocked
+            guard locked != self.toldLocked else { return }
+            self.toldLocked = locked
+            if !locked { self.triedPassword = false }
+            self.link.send(.lockState, encodeJSON(LockState(locked: locked)))
+        }
+        timer.resume()
+        lockWatch = timer
+    }
+
+    /// Types the viewer's saved password at the lock screen and presses Return.
+    private func unlock(with data: Data) {
+        guard server.isController(self), Displays.isScreenLocked, !triedPassword, let injector,
+            let password = String(data: data, encoding: .utf8), !password.isEmpty
+        else { return }
+        triedPassword = true
+        log("typing the viewer's saved password at the lock screen")
+        Displays.wakeDisplays(reason: "Convoy is unlocking this Mac")
+        // A moment for the lock screen to come up after the display wakes.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { injector.typeAsKeys(password, pressingReturn: true) }
+        server.queue.asyncAfter(deadline: .now() + 7) { [weak self] in
+            guard let self, !self.closed, self.triedPassword, Displays.isScreenLocked else { return }
+            self.notify("The saved password did not unlock \(Server.computerName)")
+        }
+    }
+
     /// ⌘V going down.
     private func isPaste(_ event: InputEvent) -> Bool {
         let commandFlag: UInt64 = 1 << 20
@@ -297,7 +437,18 @@ final class ServerSession {
 
         let framesPerSecond = min(max(request.framesPerSecond, 1), 120)
         let observes = request.mode == .preview
-        let plan = observes ? previewPlan(request) : controllerPlan(request)
+        let plan: Plan
+        if observes {
+            plan = previewPlan(request)
+        } else if let bundleID = request.appBundleID {
+            guard let appPlan = appPlan(request, bundleID: bundleID) else {
+                waitForAppWindow(appliedGeneration)
+                return
+            }
+            plan = appPlan
+        } else {
+            plan = controllerPlan(request)
+        }
         let settings = EncoderSettings(
             width: plan.width, height: plan.height, framesPerSecond: observes ? min(framesPerSecond, 10) : framesPerSecond,
             quality: observes ? 0.5 : 1.0,
@@ -314,16 +465,28 @@ final class ServerSession {
             displayRefreshHertz: Displays.refreshHertz(plan.displayID), usesVirtualDisplay: plan.usesVirtualDisplay,
             highDynamicRange: settings.highDynamicRange, bitsPerColor: settings.fullColorResolution ? 10 : 8)
         link.send(.stream, encodeJSON(description))
+        lastDescription = description
 
         if !observes {
-            injector = InputInjector(displayID: plan.displayID)
+            let injector = InputInjector(displayID: plan.displayID)
+            injector.region = appWindow?.frame
+            self.injector = injector
+        }
+        if showsOneApp {
+            startClipboard()
+            watchAppWindow()
+        }
+        if server.isController(self) {
             startClipboard()
             if plan.usesVirtualDisplay, request.displaySizes != nil, displayWatch == nil { watchDisplay() }
+            server.announceFrontApp()
+            watchLock()
         }
 
         let sendsAudio = request.audio == true && !observes
         let pipeline = StreamPipeline(
-            displayID: plan.displayID, settings: settings, link: link, sendsAudio: sendsAudio
+            displayID: plan.displayID, settings: settings, link: link, sendsAudio: sendsAudio,
+            appBundleID: request.appBundleID, sourceRect: plan.sourceRect
         ) { [weak self] reason in
             self?.server.queue.async {
                 guard let self, self.generation == appliedGeneration else { return }
@@ -356,6 +519,8 @@ final class ServerSession {
         var width: Int
         var height: Int
         var usesVirtualDisplay: Bool
+        /// Set to stream only this part of the display, in points from its top-left.
+        var sourceRect: CGRect?
     }
 
     /// The video wall's picture: whatever the main display shows, scaled down. Changes nothing on this Mac.
@@ -368,6 +533,269 @@ final class ServerSession {
     private func controllerPlan(_ request: StreamRequest) -> Plan {
         server.makeController(self)
         return displayPlan(request) ?? ownDisplayPlan()
+    }
+
+    /// For a viewer of one app: the picture is that app's front window and nothing more. Opens the
+    /// app the first time. Returns nil while the app has no window to show yet.
+    private func appPlan(_ request: StreamRequest, bundleID: String) -> Plan? {
+        // A window needs a display to be on. Beside a controlling viewer that viewer's display is
+        // used as it is; alone, this viewer gets one made for it like any other.
+        if !server.hasController, VirtualScreen.displayID == nil { _ = displayPlan(request) }
+        if openedApp != bundleID {
+            openedApp = bundleID
+            open(bundleID)
+        }
+        guard let window = AppWindows.frontWindow(ofBundleID: bundleID) else { return nil }
+        appWindow = window
+        let displayID = CGMainDisplayID()
+        let bounds = CGDisplayBounds(displayID)
+        let scale = Double(Displays.pixelSize(displayID).width) / max(Double(bounds.width), 1)
+        return Plan(
+            displayID: displayID, width: max(even(Int(window.frame.width * scale)), 128),
+            height: max(even(Int(window.frame.height * scale)), 128), usesVirtualDisplay: Displays.isOurs(displayID),
+            sourceRect: window.frame.offsetBy(dx: -bounds.minX, dy: -bounds.minY))
+    }
+
+    /// An app that was just opened takes a moment to put up a window; look again shortly.
+    private func waitForAppWindow(_ appliedGeneration: Int) {
+        guard appWaitCount < 60 else {
+            notify("\(request?.appBundleID ?? "The app") has no window open on \(Server.computerName)")
+            return
+        }
+        appWaitCount += 1
+        server.queue.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            guard let self, self.generation == appliedGeneration, !self.closed, let request = self.request else { return }
+            self.apply(request)
+        }
+    }
+
+    /// Keeps the picture on the app's window: follows it when it moves, and starts the picture again
+    /// at the new size once a resize has settled, or on another window when this one closes.
+    private func watchAppWindow() {
+        appWatch?.cancel()
+        var unsettled: CGRect?
+        let timer = DispatchSource.makeTimerSource(queue: server.queue)
+        timer.schedule(deadline: .now() + 0.3, repeating: 0.15)
+        timer.setEventHandler { [weak self] in
+            guard let self, !self.closed, let request = self.request, let shown = self.appWindow else { return }
+            guard let now = AppWindows.current(shown) else {
+                self.appWindow = nil
+                self.apply(request)
+                return
+            }
+            if now.frame.size != shown.frame.size {
+                // Wait until two looks in a row agree, so a drag does not restart the picture each step.
+                if unsettled == now.frame { self.apply(request) }
+                unsettled = now.frame
+            } else if now.frame.origin != shown.frame.origin {
+                self.appWindow = now
+                self.injector?.region = now.frame
+                let bounds = CGDisplayBounds(CGMainDisplayID())
+                self.pipeline?.move(to: now.frame.offsetBy(dx: -bounds.minX, dy: -bounds.minY))
+            }
+        }
+        timer.resume()
+        appWatch = timer
+    }
+
+    /// When all a one-app viewer changed is the size it wants, the app's window is resized and the
+    /// picture follows by itself. True when that was all there was to do.
+    private func resizesAppOnly(_ wanted: StreamRequest) -> Bool {
+        guard var previous = request, showsOneApp, pipeline != nil, let window = appWindow,
+            let pixelWidth = wanted.appPixelWidth, let pixelHeight = wanted.appPixelHeight
+        else { return false }
+        previous.appPixelWidth = pixelWidth
+        previous.appPixelHeight = pixelHeight
+        guard previous == wanted else { return false }
+        request = wanted
+        let bounds = CGDisplayBounds(CGMainDisplayID())
+        let scale = Double(Displays.pixelSize(CGMainDisplayID()).width) / max(Double(bounds.width), 1)
+        AppWindows.resize(window, to: CGSize(width: Double(pixelWidth) / scale, height: Double(pixelHeight) / scale))
+        // An app that keeps its size sends no new picture; tell the viewer the size again so its
+        // window goes back to fitting the app.
+        server.queue.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+            guard let self, !self.closed, let description = self.lastDescription,
+                AppWindows.current(window)?.frame.size == window.frame.size, self.appWindow == window
+            else { return }
+            self.link.send(.stream, encodeJSON(description))
+            self.pipeline?.requestKeyframe()
+        }
+        return true
+    }
+
+    /// While the viewer holds a mouse button and moves, looks for a drag of files having begun here
+    /// (the system keeps what is being dragged on a pasteboard of its own) and tells the viewer, which
+    /// can then carry the files out of the picture.
+    private func watchForDraggedFiles(after event: InputEvent) {
+        switch event.kind {
+        case .mouseDown:
+            DispatchQueue.main.async { [weak self] in
+                let count = NSPasteboard(name: .drag).changeCount
+                self?.server.queue.async { self?.dragBaseline = count }
+            }
+        case .mouseUp:
+            dragBaseline = nil
+        case .mouseMove:
+            guard injector?.isPressing == true, let baseline = dragBaseline,
+                DispatchTime.now().uptimeNanoseconds - lastDragCheck.uptimeNanoseconds > 100_000_000
+            else { return }
+            lastDragCheck = .now()
+            DispatchQueue.main.async { [weak self] in
+                let pasteboard = NSPasteboard(name: .drag)
+                guard pasteboard.changeCount != baseline else { return }
+                let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+                let files = urls.filter { (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true }
+                self?.server.queue.async { self?.offer(files, pasteboardCount: pasteboard.changeCount) }
+            }
+        default:
+            break
+        }
+    }
+
+    private func offer(_ files: [URL], pasteboardCount: Int) {
+        // Looked at once for each drag, whether or not it carries files.
+        guard dragBaseline != nil else { return }
+        dragBaseline = nil
+        guard !files.isEmpty else { return }
+        offeredFiles = [:]
+        let offer = files.map { file -> RemoteFile in
+            let id = UUID().uuidString
+            offeredFiles[id] = file
+            return RemoteFile(id: id, name: file.lastPathComponent)
+        }
+        link.send(.dragOffer, encodeJSON(offer))
+    }
+
+    /// Sends a file the viewer asked for, a piece at a time, each when the last has left.
+    private func sendFile(_ wanted: FileRequest) {
+        guard let file = offeredFiles[wanted.fileID], let handle = try? FileHandle(forReadingFrom: file) else {
+            let failure = FileChunk(dropID: wanted.transferID, name: "", fileIndex: 0, fileCount: 1, endsFile: true, failed: true, x: 0, y: 0)
+            link.send(.fileData, failure.encoded(with: Data()))
+            return
+        }
+        sendPiece(of: file, handle: handle, transferID: wanted.transferID)
+    }
+
+    private func sendPiece(of file: URL, handle: FileHandle, transferID: String) {
+        guard !closed else {
+            try? handle.close()
+            return
+        }
+        let bytes = (try? handle.read(upToCount: 1_000_000)) ?? Data()
+        let endsFile = bytes.count < 1_000_000
+        if endsFile { try? handle.close() }
+        let chunk = FileChunk(dropID: transferID, name: file.lastPathComponent, fileIndex: 0, fileCount: 1, endsFile: endsFile, x: 0, y: 0)
+        link.send(.fileData, chunk.encoded(with: bytes)) { [weak self] in
+            guard !endsFile else { return }
+            self?.server.queue.async { self?.sendPiece(of: file, handle: handle, transferID: transferID) }
+        }
+    }
+
+    /// Where dropped files are kept on this Mac: they have to stay somewhere, since the app they are
+    /// dropped on may go on using them.
+    private static let dropFolder = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads/Convoy")
+
+    /// Files came over the picture, moved, or left. On coming over, an empty file is made here for
+    /// each, so there is something to hold over the app; the contents follow if they are dropped.
+    private func receive(_ change: FileHover) {
+        guard let injector else { return }
+        var place = InputEvent(kind: .mouseMove)
+        place.x = change.x
+        place.y = change.y
+        let point = injector.desktopPoint(place)
+        switch change.phase {
+        case .entered:
+            guard hover == nil, let names = change.names, !names.isEmpty else { return }
+            try? FileManager.default.createDirectory(at: ServerSession.dropFolder, withIntermediateDirectories: true)
+            var files: [URL] = []
+            for name in names {
+                let url = unusedName(for: name)
+                guard FileManager.default.createFile(atPath: url.path, contents: nil) else { return }
+                files.append(url)
+            }
+            hover = (change.dropID, files)
+            hoverReleased = false
+            server.holdingDrag = true
+            let bundleID = request?.appBundleID
+            if let bundleID { open(bundleID) }
+            DispatchQueue.main.async { [weak self] in
+                DropPerformer.begin(files, at: point) { accepted in
+                    self?.server.queue.async { self?.dragEnded(files, accepted: accepted, bundleID: bundleID) }
+                }
+            }
+        case .moved:
+            guard hover?.dropID == change.dropID else { return }
+            DispatchQueue.main.async { DropPerformer.move(to: point) }
+        case .left:
+            guard hover?.dropID == change.dropID else { return }
+            DispatchQueue.main.async { DropPerformer.cancel() }
+        }
+    }
+
+    /// The drag held here is over. Files that were let go but not taken are opened with a one-app
+    /// viewer's app instead, as dropping them on its Dock icon would; files taken away again are removed.
+    private func dragEnded(_ files: [URL], accepted: Bool, bundleID: String?) {
+        let released = hoverReleased
+        log("drag of \(files.count) file(s) ended: \(!released ? "taken away" : accepted ? "dropped and taken" : "dropped, not taken")")
+        hover = nil
+        hoverReleased = false
+        server.holdingDrag = false
+        try? incomingFile?.handle.close()
+        incomingFile = nil
+        if !released {
+            files.forEach { try? FileManager.default.removeItem(at: $0) }
+        } else if !accepted, let bundleID {
+            DispatchQueue.main.async {
+                guard let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else { return }
+                NSWorkspace.shared.open(files, withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
+            }
+        }
+    }
+
+    /// Writes a piece of a dropped file into the place made for it; once the last file is whole, lets
+    /// the drag go where the viewer did.
+    private func receive(_ chunk: FileChunk, _ bytes: Data) {
+        guard let hover, hover.dropID == chunk.dropID, chunk.fileIndex < hover.files.count, let injector else { return }
+        let key = "\(chunk.dropID)/\(chunk.fileIndex)"
+        if incomingFile?.key != key {
+            try? incomingFile?.handle.close()
+            incomingFile = nil
+            guard let handle = try? FileHandle(forWritingTo: hover.files[chunk.fileIndex]) else { return }
+            incomingFile = (key, handle)
+        }
+        try? incomingFile?.handle.write(contentsOf: bytes)
+        guard chunk.endsFile else { return }
+        try? incomingFile?.handle.close()
+        incomingFile = nil
+        guard chunk.fileIndex >= chunk.fileCount - 1 else { return }
+        hoverReleased = true
+        var place = InputEvent(kind: .mouseMove)
+        place.x = chunk.x
+        place.y = chunk.y
+        let point = injector.desktopPoint(place)
+        DispatchQueue.main.async { DropPerformer.release(at: point) }
+    }
+
+    /// A place in the drop folder for a file of this name that does not replace one already there.
+    private func unusedName(for name: String) -> URL {
+        let clean = URL(fileURLWithPath: name).lastPathComponent
+        let base = (clean as NSString).deletingPathExtension
+        let ending = (clean as NSString).pathExtension
+        var candidate = ServerSession.dropFolder.appendingPathComponent(clean)
+        var number = 2
+        while FileManager.default.fileExists(atPath: candidate.path) {
+            candidate = ServerSession.dropFolder.appendingPathComponent(ending.isEmpty ? "\(base) \(number)" : "\(base) \(number).\(ending)")
+            number += 1
+        }
+        return candidate
+    }
+
+    /// Opens an app on this Mac, or brings it to the front if it is already open.
+    private func open(_ bundleID: String) {
+        DispatchQueue.main.async {
+            guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else { return }
+            NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
+        }
     }
 
     /// This Mac's main display as it is.

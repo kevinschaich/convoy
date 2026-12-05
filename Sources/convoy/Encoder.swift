@@ -8,9 +8,8 @@ struct EncoderSettings {
     var framesPerSecond: Int
     /// 0–1. The encoder spends whatever bitrate this quality needs; there is no bitrate target or cap.
     var quality: Double
-    /// Only the benchmark sets these, to compare against quality mode.
+    /// A bitrate to aim for; nil to encode at `quality` instead.
     var bitsPerSecond: Int?
-    var lowLatencyRateControl = false
     /// True to keep colour at full resolution (4:4:4). Video normally halves it (4:2:0), which smears
     /// the coloured edges of small text.
     var fullColorResolution = false
@@ -37,12 +36,10 @@ enum EncoderError: Error, CustomStringConvertible {
 /// A hardware HEVC session with no frame reordering, so every frame can be decoded as it arrives.
 /// It never uses VideoToolbox's low-latency rate control, which cuts throughput to well under 120 frames a second.
 func makeEncoderSession(_ settings: EncoderSettings) throws -> VTCompressionSession {
-    var specification: [CFString: Any] = [
+    // Hardware only. Never low-latency rate control: measured, it holds the encoder below 120 fps.
+    let specification: [CFString: Any] = [
         kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: true
     ]
-    if settings.lowLatencyRateControl {
-        specification[kVTVideoEncoderSpecification_EnableLowLatencyRateControl] = true
-    }
 
     var created: VTCompressionSession?
     let status = VTCompressionSessionCreate(

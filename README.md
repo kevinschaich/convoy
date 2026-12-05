@@ -20,11 +20,27 @@ other, click its live tile in the menu to open it in a window.
   state and dropped frames over the corner of the picture.
 - **Finds servers by itself** on the same network or the same Tailscale network, and uses a wired
   connection when both Macs have one.
+- **Pin an app to your Dock.** **Pin to Dock** in the settings menu puts the server's front app in your
+  Dock, with its own icon. It opens in a window of its own, sized to the app; resizing the window
+  resizes the app.
+- **Drag and drop files** both ways: drop files on a window to put them where you let go on the
+  server, or drag a file out of a window onto your Mac.
+- **Remember the server's password** (settings menu, off by default) and Convoy types it at the
+  server's lock screen for you. It stays in your Mac's keychain.
+- **SSH from the menu.** Each server's tile offers **New SSH Session** in your terminal app, or
+  **Set Up SSH** if this Mac's key isn't on it yet.
+- **Bring a server back after a restart.** A FileVault Mac on macOS 26 or later waits after a restart
+  until its disk is unlocked. **Unlock Disk** under its tile unlocks it over SSH and, with its password
+  remembered, logs it in, and Convoy starts there by itself. This needs Remote Login and Screen
+  Sharing turned on for the server.
 
 Know before you use it:
 
-- **There is no password or encryption.** Any Mac that can reach a server on the network can see and
-  control it. Use it only on networks you trust.
+- **Everything is encrypted, but there is no password.** Convoy uses TLS 1.3, the encryption HTTPS
+  uses, so nobody on the network can see or change what is sent. But any Mac that can reach a server
+  on the network can connect to it and control it, so use it only on networks you trust. Each
+  server makes its own certificate; a viewer remembers it the first time it connects, and refuses
+  that server if it later shows a different one.
 - A server with no monitor attached gets a display made for the viewer, through a macOS interface
   Apple does not document, so a future macOS may change it.
 

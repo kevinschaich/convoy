@@ -19,23 +19,33 @@ enum WiredNetwork {
 }
 
 enum LinkParameters {
-    /// The same, but only over a wired interface. A Mac on both Wi-Fi and Ethernet can otherwise end up
-    /// on Wi-Fi, whose radio leaves the channel for 80–100 ms about twice a second: measured as a
-    /// stall on every stream and every mouse movement, while the wire beside it had none.
-    static var wiredTCP: NWParameters {
-        let parameters = tcp
-        parameters.requiredInterfaceType = .wiredEthernet
+    /// For a server: TLS with this Mac's own certificate.
+    static func server(_ identity: sec_identity_t) -> NWParameters {
+        parameters(tls: Encryption.serverOptions(identity))
+    }
+
+    /// For a viewer: TLS that accepts only the certificate expected, or any when none is yet.
+    /// `wiredOnly` keeps the connection off Wi-Fi: a Mac on both can otherwise end up on Wi-Fi, whose
+    /// radio leaves the channel for 80–100 ms about twice a second, measured as a stall on every stream
+    /// and every mouse movement while the wire beside it had none.
+    static func client(expecting expected: String?, peer: PeerCertificate, wiredOnly: Bool) -> NWParameters {
+        let parameters = parameters(tls: Encryption.clientOptions(expecting: expected, peer: peer))
+        if wiredOnly { parameters.requiredInterfaceType = .wiredEthernet }
         return parameters
     }
 
-    /// Plain TCP with no delay: the app has no authentication, by design, for a trusted LAN or tailnet.
-    static var tcp: NWParameters {
+    /// For looking for servers with Bonjour, which opens no connection.
+    static var browsing: NWParameters {
+        parameters(tls: nil)
+    }
+
+    private static func parameters(tls: NWProtocolTLS.Options?) -> NWParameters {
         let options = NWProtocolTCP.Options()
         options.noDelay = true
         options.enableKeepalive = true
         options.keepaliveIdle = 5
         options.connectionTimeout = 4
-        let parameters = NWParameters(tls: nil, tcp: options)
+        let parameters = NWParameters(tls: tls, tcp: options)
         // IPv4 only. A ".local" name can also resolve to an IPv6 unique-local address that routes through
         // something slow: measured at about 2 Mbit/s between two Macs, against 30+ on the same Wi-Fi over IPv4.
         if let internet = parameters.defaultProtocolStack.internetProtocol as? NWProtocolIP.Options {
@@ -58,14 +68,20 @@ final class Link {
     private var unsentByteCount = 0
     private var closed = false
 
-    init(connection: NWConnection, queue: DispatchQueue) {
+    /// For a viewer's connection: the certificate the server showed.
+    let peer: PeerCertificate
+
+    init(connection: NWConnection, queue: DispatchQueue, peer: PeerCertificate = PeerCertificate()) {
         self.connection = connection
         self.queue = queue
+        self.peer = peer
     }
 
-    convenience init(to endpoint: NWEndpoint, queue: DispatchQueue, wiredOnly: Bool = false) {
-        let parameters = wiredOnly ? LinkParameters.wiredTCP : LinkParameters.tcp
-        self.init(connection: NWConnection(to: endpoint, using: parameters), queue: queue)
+    /// A viewer's connection to a server, which must show `expected` as its certificate if set.
+    convenience init(to endpoint: NWEndpoint, queue: DispatchQueue, wiredOnly: Bool = false, expecting expected: String? = nil) {
+        let peer = PeerCertificate()
+        let parameters = LinkParameters.client(expecting: expected, peer: peer, wiredOnly: wiredOnly)
+        self.init(connection: NWConnection(to: endpoint, using: parameters), queue: queue, peer: peer)
     }
 
     /// "wired", "Wi-Fi" or "other", once connected.
@@ -89,6 +105,11 @@ final class Link {
         return closed
     }
 
+    /// Why the connection was given up, when it was for showing an unexpected certificate.
+    private var refusalReason: String? {
+        peer.wasRefused ? "its encryption certificate is not the one it had before, so Convoy did not connect" : nil
+    }
+
     func start() {
         connection.stateUpdateHandler = { [weak self] state in
             switch state {
@@ -96,9 +117,9 @@ final class Link {
                 self?.onReady?()
                 self?.receiveHeader()
             case .failed(let error):
-                self?.close("connection failed: \(error)")
+                self?.close(self?.refusalReason ?? "connection failed: \(error)")
             case .waiting(let error):
-                self?.close("cannot connect: \(error)")
+                self?.close(self?.refusalReason ?? "cannot connect: \(error)")
             case .cancelled:
                 self?.close("connection closed")
             default:

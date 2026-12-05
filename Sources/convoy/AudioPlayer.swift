@@ -11,7 +11,6 @@ final class AudioPlayer {
     private var started = false
     private var warmUpPacketsLeft = 0
     /// Samples that have finished playing, for tests.
-    private(set) var playedFrameCount = 0
 
     var isMuted = false {
         didSet { node.volume = isMuted ? 0 : 1 }
@@ -55,7 +54,6 @@ final class AudioPlayer {
             guard let self else { return }
             self.lock.lock()
             self.waitingFrameCount -= frameCount
-            self.playedFrameCount += frameCount
             self.lock.unlock()
         }
     }

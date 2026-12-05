@@ -13,6 +13,10 @@ final class KeyboardGrab {
     private var tap: CFMachPort?
     private var monitor: Any?
     private var askedForAccess = false
+    /// False in a shortcut app, which works without the system-wide grab and so never asks for it.
+    var asksForAccess = true
+    /// True once keys are being taken system-wide; until then a viewer takes them from its window.
+    var isActive: Bool { tap != nil }
 
     func start() {
         if monitor == nil {
@@ -31,7 +35,7 @@ final class KeyboardGrab {
     private func installTap() {
         guard tap == nil else { return }
         if !AXIsProcessTrusted() {
-            guard !askedForAccess else { return }
+            guard asksForAccess, !askedForAccess else { return }
             askedForAccess = true
             let prompt = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
             _ = AXIsProcessTrustedWithOptions(prompt)
@@ -63,7 +67,7 @@ final class KeyboardGrab {
         return true
     }
 
-    private static func input(type: InputEvent.Kind, keyCode: Int, flags: UInt64) -> InputEvent {
+    static func input(type: InputEvent.Kind, keyCode: Int, flags: UInt64) -> InputEvent {
         var input = InputEvent(kind: type)
         input.keyCode = keyCode
         input.flags = flags

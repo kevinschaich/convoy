@@ -30,13 +30,33 @@ enum MessageKind: UInt8 {
     case speedData = 14
     /// Server to viewer: someone changed the display's size in the server's own Displays settings.
     case displayChanged = 15
+    /// Server to the controlling viewer: the app now in front on the server.
+    case frontApp = 16
+    /// A one-app viewer to the server: its window came to the front, so bring its app to the front.
+    case activate = 17
+    /// Viewer to server: a piece of a file dropped on the picture. See `FileChunk`.
+    case fileChunk = 18
+    /// Viewer to server: files are being held over the picture. See `FileHover`.
+    case fileHover = 19
+    /// Server to viewer: files are being dragged on the server, and can be dragged out of the picture.
+    case dragOffer = 20
+    /// Viewer to server: send one of the files it offered. See `FileRequest`.
+    case fileRequest = 21
+    /// Server to viewer: a piece of a requested file, in the same form as `fileChunk`.
+    case fileData = 22
+    /// Server to the controlling viewer: whether the screen is locked. See `LockState`.
+    case lockState = 23
+    /// Viewer to server: the login password, as UTF-8, to type at the lock screen. Typed only if the
+    /// screen is locked, and only once each time it locks.
+    case unlock = 24
 }
 
 /// What a server says the moment a viewer connects.
 struct Hello: Codable {
     var id: String
     var name: String
-    var protocolVersion = 1
+    /// The account the server runs as, which a viewer can reach it as over SSH.
+    var account: String?
 }
 
 /// What a stream is for.
@@ -82,6 +102,83 @@ enum StreamQuality: String, Codable, CaseIterable {
     }
 }
 
+/// An app on the server, as the viewer needs it to offer a shortcut: what to call it, how to find
+/// it again, and its icon as a PNG.
+struct RemoteApp: Codable {
+    var bundleID: String
+    var name: String
+    var iconPNG: Data?
+}
+
+/// Files held over the picture during a drag, before they are dropped. The server holds a drag of
+/// its own over the same place, so the app there shows where the files would land.
+struct FileHover: Codable {
+    enum Phase: String, Codable {
+        /// The files came over the picture; `names` says what they are.
+        case entered
+        case moved
+        /// The files left without being dropped.
+        case left
+    }
+
+    /// The same for the whole drag, and for the pieces of the files if they are dropped.
+    var dropID: String
+    var phase: Phase
+    var names: [String]?
+    /// Where on the picture, 0–1 from its top-left.
+    var x: Double
+    var y: Double
+}
+
+/// A file being dragged on the server that the viewer may take.
+struct RemoteFile: Codable {
+    /// Names the file for this drag only; the server sends nothing it did not offer.
+    var id: String
+    var name: String
+}
+
+struct FileRequest: Codable {
+    /// Chosen by the viewer; comes back as each piece's `dropID`.
+    var transferID: String
+    var fileID: String
+}
+
+/// A piece of a file the viewer was given by drag and drop, sent a megabyte at a time so the mouse
+/// and keyboard are never stuck behind a large file. On the wire: four bytes giving the length of
+/// this description as JSON, the description, then the file's bytes.
+struct FileChunk: Codable {
+    /// The same for every file dropped together.
+    var dropID: String
+    var name: String
+    var fileIndex: Int
+    var fileCount: Int
+    /// True on a file's last piece.
+    var endsFile: Bool
+    /// True when the file could not be read; nothing more follows.
+    var failed: Bool?
+    /// Where on the picture the files were dropped, 0–1 from its top-left.
+    var x: Double
+    var y: Double
+
+    func encoded(with bytes: Data) -> Data {
+        let description = encodeJSON(self)
+        var message = Data(capacity: description.count + bytes.count + 4)
+        message.appendBigEndian(UInt32(description.count))
+        message.append(description)
+        message.append(bytes)
+        return message
+    }
+
+    static func decode(_ message: Data) -> (chunk: FileChunk, bytes: Data)? {
+        guard message.count >= 4 else { return nil }
+        let length = Int(message.readBigEndian(at: 0) as UInt32)
+        guard message.count >= 4 + length,
+            let chunk = decodeJSON(FileChunk.self, message.subdata(in: (message.startIndex + 4)..<(message.startIndex + 4 + length)))
+        else { return nil }
+        return (chunk, message.subdata(in: (message.startIndex + 4 + length)..<message.endIndex))
+    }
+}
+
 /// The size a server's display was switched to from its own Displays settings.
 struct DisplayChange: Codable {
     var pointWidth: Int
@@ -111,6 +208,13 @@ struct StreamRequest: Codable, Equatable {
     var displaySizes: [[Int]]?
     /// False when the wanted size is one pixel per point (the display's native resolution).
     var retina: Bool?
+    /// Set to show one app only: the server opens it and streams just its windows. Such a viewer
+    /// works beside the one that controls the whole screen instead of taking over from it.
+    var appBundleID: String?
+    /// With `appBundleID`: the size the viewer would like the app's window to be, in pixels of the
+    /// picture. Absent, the window stays the size it is.
+    var appPixelWidth: Int?
+    var appPixelHeight: Int?
 }
 
 /// What the server is sending after applying a request.
@@ -125,6 +229,10 @@ struct StreamDescription: Codable {
     var highDynamicRange: Bool
     /// Bits for each colour of a pixel: 10 for the tiers that keep full colour, otherwise 8.
     var bitsPerColor: Int
+}
+
+struct LockState: Codable {
+    var locked: Bool
 }
 
 struct Notice: Codable {

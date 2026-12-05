@@ -10,6 +10,12 @@ final class StreamInfoOverlay: NSView {
     private let dynamicRange = StreamInfoOverlay.valueLabel()
     private let dropped = StreamInfoOverlay.valueLabel()
 
+    /// Each reading's views, in the order shown.
+    private var groups: [[NSView]] = []
+    /// Which readings go first when there is not room for all: colour depth, HDR, dropped frames,
+    /// bitrate, then frame rate. Resolution always stays.
+    private static let dropOrder = [3, 4, 5, 2, 1]
+
     init() {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
@@ -28,12 +34,14 @@ final class StreamInfoOverlay: NSView {
         ]
         var columns: [NSView] = []
         for (index, reading) in readings.enumerated() {
-            if index > 0 { columns.append(StreamInfoOverlay.divider()) }
+            let divider = index > 0 ? StreamInfoOverlay.divider() : nil
+            if let divider { columns.append(divider) }
             let column = NSStackView(views: [StreamInfoOverlay.nameLabel(reading.0), reading.1])
             column.orientation = .vertical
             column.alignment = .leading
             column.spacing = 3
             columns.append(column)
+            groups.append([divider, column].compactMap { $0 })
         }
         let row = NSStackView(views: columns)
         row.orientation = .horizontal
@@ -71,6 +79,16 @@ final class StreamInfoOverlay: NSView {
         dynamicRange.stringValue = highDynamicRange ? "On" : "Off"
         dropped.stringValue = "\(droppedFrames)"
         dynamicRange.textColor = NSColor(white: 1, alpha: highDynamicRange ? 1 : 0.5)
+    }
+
+    /// Shows as many readings as fit in a width.
+    func fit(in width: CGFloat) {
+        groups.joined().forEach { $0.isHidden = false }
+        for index in StreamInfoOverlay.dropOrder {
+            layoutSubtreeIfNeeded()
+            if fittingSize.width <= width { return }
+            groups[index].forEach { $0.isHidden = true }
+        }
     }
 
     static func bitrateText(_ megabitsPerSecond: Double) -> String {

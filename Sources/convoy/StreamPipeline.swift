@@ -6,10 +6,12 @@ import VideoToolbox
 
 enum PipelineError: Error, CustomStringConvertible {
     case displayNotFound(CGDirectDisplayID)
+    case appNotFound(String)
 
     var description: String {
         switch self {
         case .displayNotFound(let id): return "display \(id) is not available for capture"
+        case .appNotFound(let bundleID): return "\(bundleID) did not open"
         }
     }
 }
@@ -21,6 +23,11 @@ final class StreamPipeline: NSObject, SCStreamOutput, SCStreamDelegate {
     private let link: Link
     private let onStopped: (String) -> Void
     private let sendsAudio: Bool
+    /// Set to capture only this app's windows on the display.
+    private let appBundleID: String?
+    /// Set to capture only this part of the display, in points from its top-left.
+    private var sourceRect: CGRect?
+    private var configuration: SCStreamConfiguration?
     private let audioQueue = DispatchQueue(label: "convoy.capture.audio", qos: .userInteractive)
     private let captureQueue = DispatchQueue(label: "convoy.capture", qos: .userInteractive)
 
@@ -38,8 +45,10 @@ final class StreamPipeline: NSObject, SCStreamOutput, SCStreamDelegate {
 
     init(
         displayID: CGDirectDisplayID, settings: EncoderSettings, link: Link, sendsAudio: Bool,
-        onStopped: @escaping (String) -> Void
+        appBundleID: String? = nil, sourceRect: CGRect? = nil, onStopped: @escaping (String) -> Void
     ) {
+        self.appBundleID = appBundleID
+        self.sourceRect = sourceRect
         self.displayID = displayID
         self.settings = settings
         self.link = link
@@ -75,6 +84,7 @@ final class StreamPipeline: NSObject, SCStreamOutput, SCStreamDelegate {
                         ? CGColorSpace.displayP3 : CGColorSpace.sRGB
                 }
                 configuration.queueDepth = 6
+                if let sourceRect = currentSourceRect() { configuration.sourceRect = sourceRect }
                 configuration.showsCursor = true
                 if sendsAudio {
                     configuration.capturesAudio = true
@@ -84,12 +94,18 @@ final class StreamPipeline: NSObject, SCStreamOutput, SCStreamDelegate {
                 }
 
                 let session = try makeEncoderSession(settings)
-                let filter = SCContentFilter(display: display, excludingWindows: [])
+                let filter: SCContentFilter
+                if let appBundleID {
+                    let app = try await findApplication(appBundleID)
+                    filter = SCContentFilter(display: display, including: [app], exceptingWindows: [])
+                } else {
+                    filter = SCContentFilter(display: display, excludingWindows: [])
+                }
                 let stream = SCStream(filter: filter, configuration: configuration, delegate: self)
                 try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: captureQueue)
                 if sendsAudio { try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: audioQueue) }
 
-                guard adopt(stream, session) else {
+                guard adopt(stream, session, configuration) else {
                     VTCompressionSessionInvalidate(session)
                     return
                 }
@@ -101,11 +117,30 @@ final class StreamPipeline: NSObject, SCStreamOutput, SCStreamDelegate {
         }
     }
 
+    private func currentSourceRect() -> CGRect? {
+        lock.lock()
+        defer { lock.unlock() }
+        return sourceRect
+    }
+
+    /// Follows the captured part of the display to a new place of the same size.
+    func move(to rect: CGRect) {
+        lock.lock()
+        sourceRect = rect
+        let stream = self.stream
+        let configuration = self.configuration
+        lock.unlock()
+        guard let stream, let configuration else { return }
+        configuration.sourceRect = rect
+        stream.updateConfiguration(configuration) { _ in }
+    }
+
     /// False when the pipeline was stopped while it was still starting.
-    private func adopt(_ stream: SCStream, _ session: VTCompressionSession) -> Bool {
+    private func adopt(_ stream: SCStream, _ session: VTCompressionSession, _ configuration: SCStreamConfiguration) -> Bool {
         lock.lock()
         defer { lock.unlock() }
         guard !stopped else { return false }
+        self.configuration = configuration
         self.encoder = session
         self.stream = stream
         return true
@@ -144,6 +179,16 @@ final class StreamPipeline: NSObject, SCStreamOutput, SCStreamDelegate {
             try await Task.sleep(nanoseconds: 200_000_000)
         }
         throw PipelineError.displayNotFound(displayID)
+    }
+
+    /// An app that was just opened can take a few seconds to reach ScreenCaptureKit.
+    private func findApplication(_ bundleID: String) async throws -> SCRunningApplication {
+        for _ in 0..<30 {
+            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+            if let app = content.applications.first(where: { $0.bundleIdentifier == bundleID }) { return app }
+            try await Task.sleep(nanoseconds: 400_000_000)
+        }
+        throw PipelineError.appNotFound(bundleID)
     }
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {

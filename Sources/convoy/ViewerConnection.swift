@@ -42,10 +42,22 @@ final class ViewerConnection {
     /// Asked on connecting, with "wired" or "Wi-Fi": true to measure what the connection carries
     /// before starting the picture. Called on the connection's queue.
     var shouldMeasureSpeed: ((String) -> Bool)?
+    /// The certificate the server must show, if one is known for it. Called on the connection's queue.
+    var trustedCertificate: (() -> String?)?
+    /// Called once connected, with the certificate the server showed.
+    var onCertificate: ((String) -> Void)?
     /// Megabits a second so far while measuring, then the result with `finished` true.
     var onSpeed: ((_ megabitsPerSecond: Double, _ pathName: String, _ finished: Bool) -> Void)?
     /// The server's display was switched to another size from the server's own settings.
     var onDisplayChanged: ((DisplayChange) -> Void)?
+    /// Whether the server's screen is locked, each time that changes.
+    var onLockState: ((Bool) -> Void)?
+    /// Files are being dragged on the server and can be taken.
+    var onDragOffer: (([RemoteFile]) -> Void)?
+    /// Files being fetched from the server: where each is being written and who to tell.
+    private var fetches: [String: (handle: FileHandle, completion: (Bool) -> Void)] = [:]
+    /// The app now in front on the server.
+    var onFrontApp: ((RemoteApp) -> Void)?
     /// Called when another viewer took the server; this connection then waits for `reconnect()`.
     var onTakenOver: (() -> Void)?
     var renderer: AVSampleBufferVideoRenderer?
@@ -64,7 +76,6 @@ final class ViewerConnection {
     private var speedTestStart: UInt64 = 0
     private var speedTestBytes = 0
     private var speedTestLastReport: UInt64 = 0
-    private var wantsSpeedTest = false
     private var greeted = false
     private var statsTimer: DispatchSourceTimer?
     /// Reports of this viewer's own queues being held up.
@@ -112,6 +123,7 @@ final class ViewerConnection {
             self.statsTimer?.cancel()
             self.link?.close("viewer closed")
             self.link = nil
+            self.failFetches()
             self.speedTestStart = 0
             self.tearDownDecoder()
         }
@@ -171,6 +183,90 @@ final class ViewerConnection {
         }
     }
 
+    /// Fetches a file the server offered and writes it to a place on this Mac. `completion` says
+    /// whether the whole file arrived; it may run on any queue.
+    func fetch(_ file: RemoteFile, to destination: URL, completion: @escaping (Bool) -> Void) {
+        queue.async {
+            guard self.greeted, let link = self.link, FileManager.default.createFile(atPath: destination.path, contents: nil),
+                let handle = try? FileHandle(forWritingTo: destination)
+            else {
+                completion(false)
+                return
+            }
+            let transferID = UUID().uuidString
+            self.fetches[transferID] = (handle, completion)
+            link.send(.fileRequest, encodeJSON(FileRequest(transferID: transferID, fileID: file.id)))
+        }
+    }
+
+    /// The connection went away: what was being fetched will not finish.
+    private func failFetches() {
+        for fetch in fetches.values {
+            try? fetch.handle.close()
+            fetch.completion(false)
+        }
+        fetches = [:]
+    }
+
+    /// Says that files are being held over the picture, moved, or taken away again.
+    func send(_ hover: FileHover) {
+        queue.async {
+            if self.greeted { self.link?.send(.fileHover, encodeJSON(hover)) }
+        }
+    }
+
+    /// Sends files dropped on the picture, to be dropped at the same place on the server. One piece
+    /// goes out at a time, the next only when the last has left, so input sent meanwhile is not held
+    /// up behind a large file. `completion` runs on the main queue.
+    func sendFiles(_ files: [URL], dropID: String, x: Double, y: Double, completion: @escaping () -> Void) {
+        queue.async {
+            self.sendPiece(of: files, fileIndex: 0, handle: nil, dropID: dropID, x: x, y: y, completion: completion)
+        }
+    }
+
+    private func sendPiece(
+        of files: [URL], fileIndex: Int, handle: FileHandle?, dropID: String, x: Double, y: Double,
+        completion: @escaping () -> Void
+    ) {
+        guard greeted, let link, fileIndex < files.count else {
+            try? handle?.close()
+            DispatchQueue.main.async(execute: completion)
+            return
+        }
+        guard let reading = handle ?? (try? FileHandle(forReadingFrom: files[fileIndex])) else {
+            // A file that cannot be read is left out; the rest still go.
+            sendPiece(of: files, fileIndex: fileIndex + 1, handle: nil, dropID: dropID, x: x, y: y, completion: completion)
+            return
+        }
+        let bytes = (try? reading.read(upToCount: 1_000_000)) ?? Data()
+        let endsFile = bytes.count < 1_000_000
+        let chunk = FileChunk(
+            dropID: dropID, name: files[fileIndex].lastPathComponent, fileIndex: fileIndex, fileCount: files.count,
+            endsFile: endsFile, x: x, y: y)
+        if endsFile { try? reading.close() }
+        link.send(.fileChunk, chunk.encoded(with: bytes)) { [weak self] in
+            self?.queue.async {
+                self?.sendPiece(
+                    of: files, fileIndex: endsFile ? fileIndex + 1 : fileIndex, handle: endsFile ? nil : reading,
+                    dropID: dropID, x: x, y: y, completion: completion)
+            }
+        }
+    }
+
+    /// Has the server type this password at its lock screen.
+    func unlock(with password: String) {
+        queue.async {
+            if self.greeted { self.link?.send(.unlock, Data(password.utf8)) }
+        }
+    }
+
+    /// From a one-app window that has come to the front: bring its app to the front on the server.
+    func activateApp() {
+        queue.async {
+            if self.greeted { self.link?.send(.activate) }
+        }
+    }
+
     func sendClipboard(_ data: Data) {
         queue.async {
             if self.greeted { self.link?.send(.clipboard, data) }
@@ -195,7 +291,7 @@ final class ViewerConnection {
         greeted = false
         report(.connecting)
 
-        let link = Link(to: route.endpoint, queue: queue, wiredOnly: route.wiredOnly)
+        let link = Link(to: route.endpoint, queue: queue, wiredOnly: route.wiredOnly, expecting: trustedCertificate?())
         self.link = link
         link.onMessage = { [weak self, weak link] kind, data in
             guard let self, let link, self.link === link else { return }
@@ -204,7 +300,17 @@ final class ViewerConnection {
         link.onClosed = { [weak self, weak link] reason in
             guard let self, let link, self.link === link else { return }
             self.link = nil
+            self.failFetches()
             self.tearDownDecoder()
+            // A server showing a different certificate is said so, and tried again only now and then:
+            // its other addresses would only show the same.
+            if link.peer.wasRefused {
+                self.greeted = false
+                self.endpoints = []
+                self.report(.disconnected(reason))
+                self.queue.asyncAfter(deadline: .now() + 5) { self.connectNext() }
+                return
+            }
             if self.greeted, !self.parked { self.report(.disconnected(reason)) }
             let wasGreeted = self.greeted
             self.greeted = false
@@ -229,6 +335,7 @@ final class ViewerConnection {
             endpoints = []
             resetStreamCounters()
             sendPing()
+            if let certificate = link?.peer.fingerprint { DispatchQueue.main.async { self.onCertificate?(certificate) } }
             report(.connected(hello))
             if shouldMeasureSpeed?(pathName) == true {
                 startSpeedTest()
@@ -280,6 +387,22 @@ final class ViewerConnection {
         case .displayChanged:
             guard let change = decodeJSON(DisplayChange.self, data) else { return }
             DispatchQueue.main.async { self.onDisplayChanged?(change) }
+        case .lockState:
+            guard let state = decodeJSON(LockState.self, data) else { return }
+            DispatchQueue.main.async { self.onLockState?(state.locked) }
+        case .dragOffer:
+            guard let files = decodeJSON([RemoteFile].self, data) else { return }
+            DispatchQueue.main.async { self.onDragOffer?(files) }
+        case .fileData:
+            guard let (chunk, bytes) = FileChunk.decode(data), let fetch = fetches[chunk.dropID] else { return }
+            try? fetch.handle.write(contentsOf: bytes)
+            guard chunk.endsFile else { return }
+            try? fetch.handle.close()
+            fetches[chunk.dropID] = nil
+            fetch.completion(chunk.failed != true)
+        case .frontApp:
+            guard let app = decodeJSON(RemoteApp.self, data) else { return }
+            DispatchQueue.main.async { self.onFrontApp?(app) }
         case .audio:
             onAudio?(data)
         case .pong:

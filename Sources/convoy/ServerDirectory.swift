@@ -8,6 +8,10 @@ struct KnownServer: Codable {
     var addresses: [String]
     /// True once a viewer window has been opened to it; only these stay after they go offline.
     var remembered: Bool
+    /// The SHA-256 of the certificate it showed the first time: from then on it must show the same.
+    var certificate: String?
+    /// The account it runs as, for SSH.
+    var sshUser: String?
 }
 
 /// Finds servers without any setup (Bonjour on the local network, the tailnet's machines over Tailscale)
@@ -48,7 +52,7 @@ final class ServerDirectory {
 
     func start() {
         guard browser == nil else { return }
-        let browser = NWBrowser(for: .bonjour(type: ServicePort.bonjourType, domain: nil), using: LinkParameters.tcp)
+        let browser = NWBrowser(for: .bonjour(type: ServicePort.bonjourType, domain: nil), using: LinkParameters.browsing)
         browser.browseResultsChangedHandler = { [weak self] results, _ in
             let endpoints = results.map(\.endpoint)
             DispatchQueue.main.async { self?.bonjourChanged(endpoints) }
@@ -75,7 +79,7 @@ final class ServerDirectory {
         return addresses.compactMap(ServerDirectory.endpoint) + (bonjourEndpoints[id] ?? [])
     }
 
-    private static func isTailscale(_ address: String) -> Bool {
+    static func isTailscale(_ address: String) -> Bool {
         let parts = address.split(separator: ".").compactMap { Int($0.split(separator: ":").first ?? "") }
         return parts.count >= 2 && parts[0] == 100 && (64...127).contains(parts[1])
     }
@@ -87,24 +91,18 @@ final class ServerDirectory {
         save()
     }
 
-    func forget(_ id: String) {
-        servers[id]?.remembered = false
-        save()
-        onChange?()
-    }
-
     /// For a server named by hand or on the command line: ask the address who it is.
     func resolve(address: String, completion: @escaping (KnownServer?) -> Void) {
         guard let endpoint = ServerDirectory.endpoint(address) else {
             completion(nil)
             return
         }
-        probe(endpoint) { [weak self] hello, _ in
+        probe(endpoint) { [weak self] hello, _, certificate in
             guard let self, let hello else {
                 completion(nil)
                 return
             }
-            self.found(hello, address: address)
+            self.found(hello, address: address, certificate: certificate)
             completion(self.servers[hello.id])
         }
     }
@@ -128,10 +126,9 @@ final class ServerDirectory {
         bonjourEndpoints = [:]
         if endpoints.isEmpty { onChange?() }
         for endpoint in endpoints {
-            probe(endpoint) { [weak self] hello, remoteAddress in
-                guard let self, let hello else { return }
+            probe(endpoint) { [weak self] hello, remoteAddress, certificate in
+                guard let self, let hello, self.found(hello, address: remoteAddress, certificate: certificate) else { return }
                 self.bonjourEndpoints[hello.id, default: []].append(endpoint)
-                self.found(hello, address: remoteAddress)
             }
         }
     }
@@ -140,8 +137,8 @@ final class ServerDirectory {
         for server in servers.values where server.remembered {
             for address in server.addresses {
                 guard let endpoint = ServerDirectory.endpoint(address) else { continue }
-                probe(endpoint) { [weak self] hello, _ in
-                    if let hello { self?.found(hello, address: address) }
+                probe(endpoint) { [weak self] hello, _, certificate in
+                    if let hello { self?.found(hello, address: address, certificate: certificate) }
                 }
             }
         }
@@ -152,8 +149,8 @@ final class ServerDirectory {
                     for offset in 0..<2 {
                         let address = "\(host):\(ServicePort.first + UInt16(offset))"
                         guard let endpoint = ServerDirectory.endpoint(address) else { continue }
-                        self.probe(endpoint) { hello, _ in
-                            if let hello { self.found(hello, address: address) }
+                        self.probe(endpoint) { hello, _, certificate in
+                            if let hello { self.found(hello, address: address, certificate: certificate) }
                         }
                     }
                 }
@@ -161,9 +158,28 @@ final class ServerDirectory {
         }
     }
 
-    private func found(_ hello: Hello, address: String?) {
-        guard hello.id != Server.identity else { return }
+    /// The certificate a server must show, once it has been seen.
+    func trustedCertificate(for id: String) -> String? {
+        servers[id]?.certificate
+    }
+
+    /// Records a server's certificate if none was known for it.
+    func trust(_ certificate: String, for id: String) {
+        guard var server = servers[id], server.certificate == nil else { return }
+        server.certificate = certificate
+        servers[id] = server
+        save()
+    }
+
+    /// A server answered. One that shows a different certificate from the one it showed before is
+    /// not believed, and false is returned.
+    @discardableResult
+    private func found(_ hello: Hello, address: String?, certificate: String?) -> Bool {
+        guard hello.id != Server.identity else { return false }
+        if let known = servers[hello.id]?.certificate, known != certificate { return false }
         var server = servers[hello.id] ?? KnownServer(id: hello.id, name: hello.name, addresses: [], remembered: false)
+        if server.certificate == nil { server.certificate = certificate }
+        if let account = hello.account { server.sshUser = account }
         server.name = hello.name
         // An address belongs to whoever answers on it now. A server that was reinstalled comes back with
         // a new identity at the same address: it takes over the old entry instead of appearing twice.
@@ -185,6 +201,7 @@ final class ServerDirectory {
         lastSeen[hello.id] = Date()
         save()
         onChange?()
+        return true
     }
 
     private func save() {
@@ -194,17 +211,18 @@ final class ServerDirectory {
 
     /// Connects, reads the server's hello and hangs up. Calls back on the main queue with the hello and
     /// the address that answered, or nil after 3 seconds.
-    private func probe(_ endpoint: NWEndpoint, completion: @escaping (Hello?, String?) -> Void) {
+    private func probe(_ endpoint: NWEndpoint, completion: @escaping (Hello?, String?, String?) -> Void) {
         let link = Link(to: endpoint, queue: probeQueue)
         let key = ObjectIdentifier(link)
         probes[key] = link
         var answered = false
-        let finish: (Hello?, String?) -> Void = { [weak self] hello, remoteAddress in
+        let finish: (Hello?, String?) -> Void = { [weak self, weak link] hello, remoteAddress in
+            let certificate = link?.peer.fingerprint
             DispatchQueue.main.async {
                 guard !answered else { return }
                 answered = true
                 self?.probes.removeValue(forKey: key)
-                completion(hello, remoteAddress)
+                completion(hello, remoteAddress, certificate)
             }
         }
         link.onMessage = { [weak link] kind, data in

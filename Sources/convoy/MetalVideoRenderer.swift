@@ -28,7 +28,8 @@ final class MetalVideoRenderer {
         var whiteScale: Float
         /// 1 when the picture's colours are Rec. 709 and need mapping into Display P3.
         var convertsFrom709: Float
-        var unused: Float = 0
+        /// Fills the struct to the 16 bytes the shader reads.
+        var padding: Float = 0
     }
 
     private static let shaderSource = """
@@ -36,7 +37,7 @@ final class MetalVideoRenderer {
         using namespace metal;
 
         struct VertexOut { float4 position [[position]]; float2 uv; };
-        struct Uniforms { float usesPQ; float whiteScale; float convertsFrom709; float unused; };
+        struct Uniforms { float usesPQ; float whiteScale; float convertsFrom709; float padding; };
 
         vertex VertexOut vertexMain(uint vertexID [[vertex_id]]) {
             float2 corners[3] = { float2(-1, -1), float2(3, -1), float2(-1, 3) };

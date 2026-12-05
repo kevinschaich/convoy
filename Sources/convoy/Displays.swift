@@ -55,12 +55,6 @@ enum Displays {
         return hertz > 0 ? hertz : 60
     }
 
-    /// The mode a display is in: its size in points and in pixels.
-    static func describeMode(_ id: CGDirectDisplayID) -> String {
-        guard let mode = CGDisplayCopyDisplayMode(id) else { return "no mode" }
-        return "\(mode.width)x\(mode.height) points, \(mode.pixelWidth)x\(mode.pixelHeight) pixels"
-    }
-
     /// Puts a display in the mode with exactly these point and pixel sizes. macOS does not reliably
     /// start a new Retina virtual display in its Retina mode: it sometimes picks the one-pixel-per-point
     /// mode of the same pixel size, where everything on screen is half the size.

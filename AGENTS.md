@@ -22,6 +22,13 @@ windows. It is listed on kevinschaich.com as a README-only project (`"demo": fal
 - Viewer: `ViewerConnection.swift` (connect, decode, numbers), `ViewerWindow.swift` (window, settings
   menu), `MetalVideoRenderer.swift` (draws the picture), `StreamInfoOverlay.swift`, `MenuWall.swift`
   (the menu's live tiles).
+- Both: `Encryption.swift` (TLS and certificate pinning), `SavedPasswords.swift` (keychain).
+- One app at a time: `PinnedApps.swift` (Dock shortcuts, which are copies of Convoy told which app to
+  open), `AppWindows.swift` (finding and resizing the app's window on the server).
+- Files: `DropPerformer.swift` (holding and dropping a real drag on the server).
+- SSH: `SSHAccess.swift` (checks, sessions, key setup, unlocking a disk after a restart),
+  `ScreenSharingLogin.swift` (logging a Mac in at its login window by typing through its own Screen
+  Sharing, over an SSH tunnel).
 
 ## Rules
 
@@ -32,11 +39,21 @@ windows. It is listed on kevinschaich.com as a README-only project (`"demo": fal
 - A size chosen in the viewer and a size chosen in the server's Displays settings are the same
   setting: a change to either reaches the other.
 - Never leave a virtual display behind. Removing one needs the displays awake and no reference held.
-- No password or encryption, by Kevin's choice. The README says so plainly; keep it there.
+- Everything goes over TLS 1.3 (`Encryption.swift`); never add a path that sends in the clear. There
+  is no password, by Kevin's choice, and the README says so plainly. A server makes its own
+  self-signed certificate; a viewer pins each server's certificate on first sight and refuses a
+  changed one.
 - Brightness and colour are measured, never estimated: ordinary white from a high-dynamic-range
   stream is 100 nits (PQ level 520 of 1023) and is drawn as the viewer screen's white. Check a change
   to capture, encoding or drawing against known colours before shipping it.
 - While testing, do not open viewer windows on Kevin's Mac or take control of a server he is using.
+  Check whether his viewer is connected to a server before posting input or opening apps there.
+- Logging in at the login window goes through the server's own Screen Sharing because nothing else may
+  type there (macOS 26.6.2 and later). Its control request and encrypted key events are undocumented
+  and follow the open-source noVNC-ARD client; if they stop working, Log In falls back to opening
+  Screen Sharing. Unlocking and logging in try once each, so a wrong password costs one attempt.
+- A saved password is read only by Convoy itself. ssh gets it by starting Convoy as its askpass
+  program (`CONVOY_ASKPASS_SERVER`); it is never written to a file or put on a command line.
 
 ## Approved exceptions
 
