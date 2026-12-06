@@ -275,6 +275,7 @@ private enum MCPProtocol {
         tool("unlock_disk", "After a restart, unlocks a FileVault disk over SSH with the saved password, then logs in."),
         tool("log_in", "Logs the Mac in at its login window with the saved password."),
         tool("unlock_screen", "Types the saved password at the Mac's lock screen."),
+        tool("lock_screen", "Locks the Mac's screen now, as Lock Screen in its Apple menu does (turning the display off may not lock it)."),
     ]
 }
 
@@ -333,6 +334,14 @@ private enum MCPTools {
             return text(waitFor(server) { SSHAccess.shared.unlockDisk(server) })
         case "log_in":
             return text(waitFor(server) { SSHAccess.shared.logIn(server) })
+        case "lock_screen":
+            let lock = "/usr/bin/python3 -c \"import ctypes; ctypes.CDLL('/System/Library/PrivateFrameworks/login.framework/Versions/Current/login').SACLockScreenImmediate()\""
+            guard let result = SSHAccess.run(RemoteCommand.inDesktop(lock, seconds: 20), on: server, timeoutSeconds: 20) else {
+                return failure("Convoy does not know \(server.name)'s SSH account yet")
+            }
+            if result.status != 0 { return failure("Could not lock \(server.name): \(result.output.prefix(300))") }
+            sleep(2)
+            return screenshot(of: server)
         case "unlock_screen":
             guard let password = DispatchQueue.main.sync(execute: { SavedPasswords.password(for: server.id) }) else {
                 return failure("\(server.name)'s password is not saved in Convoy (Remember Password in its viewer window)")

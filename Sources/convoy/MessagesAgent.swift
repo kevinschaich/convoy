@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import SQLite3
 
 /// Lets the people a server names text an AI agent on it over iMessage, as Anthropic's iMessage plugin
@@ -276,11 +276,13 @@ final class MessagesAgent {
         }
     }
 
-    /// Messages shows Markdown as its raw symbols, so the agent is told how a text reads.
+    /// How the agent is told a text reads: Messages formats bold, italic, underline and strikethrough,
+    /// nothing else.
     private static let texting = """
-        You are being texted over iMessage, and your reply is sent as a text message. Messages shows no \
-        formatting: write plain text, with no Markdown (no **, backticks, headings or tables). Keep it short, \
-        as a text is; use plain line breaks and "- " for lists. Reply NO_REPLY to send nothing.
+        You are being texted over iMessage, and your reply is sent as a text message. Keep it short, as a \
+        text is. Messages shows **bold**, *italic* and ~~strikethrough~~ (write them in Markdown and they \
+        arrive formatted) but no headings, tables, code blocks or links in brackets: use plain line breaks \
+        and "- " for lists. Reply NO_REPLY to send nothing.
         """
 
     /// What Markdown remains in a reply, taken out: emphasis and code marks, heading hashes.
@@ -305,7 +307,7 @@ final class MessagesAgent {
             log("turn failed (exit \(process.terminationStatus)): \(String(decoding: output.prefix(400), as: UTF8.self))")
             send("Something went wrong\(reply.isEmpty ? "" : ": \(reply.prefix(300))").", to: chat)
         } else if !reply.isEmpty, reply != "NO_REPLY" {
-            send(Self.plain(reply), to: chat)
+            if !sendFormatted(reply, to: chat) { send(Self.plain(reply), to: chat) }
         }
     }
 
@@ -326,6 +328,92 @@ final class MessagesAgent {
             if result.status != 0 { log("send failed: \(result.output.prefix(300))") }
         }
         lastSent = Date()
+    }
+
+    /// Sends a reply with its bold, italic and strikethrough, as a person would: the formatted text on
+    /// the pasteboard, the chat opened with an imessage:// link, then ⌘V and Return posted to Messages
+    /// itself (not to the screen, so it works with the screen locked). Messages' AppleScript and its
+    /// Shortcuts actions send plain text only. True once the sent text is in Messages' database; false
+    /// (nothing sent) for a group chat, a long reply or one with no formatting, so it goes plainly.
+    private func sendFormatted(_ markdown: String, to chat: String) -> Bool {
+        guard markdown.count <= 3000, markdown.range(of: #"\*|~~"#, options: .regularExpression) != nil,
+            let handle = chat.components(separatedBy: ";-;").last, chat.contains(";-;"),
+            let link = URL(string: "imessage://" + handle),
+            let messages = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.MobileSMS").first
+                ?? launchMessages()
+        else { return false }
+        let text = Self.formatted(markdown)
+        guard let rtf = try? text.data(from: NSRange(location: 0, length: text.length), documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf])
+        else { return false }
+        let board = NSPasteboard.general
+        let kept = board.string(forType: .string)
+        board.clearContents()
+        board.declareTypes([.rtf, .string], owner: nil)
+        board.setData(rtf, forType: .rtf)
+        board.setString(text.string, forType: .string)
+        defer {
+            board.clearContents()
+            if let kept { board.setString(kept, forType: .string) }
+        }
+        let before = newestRow()
+        let opened = NSWorkspace.OpenConfiguration()
+        opened.activates = false
+        NSWorkspace.shared.open(link, configuration: opened)
+        usleep(900_000)
+        Self.post(key: 9, command: true, to: messages.processIdentifier) // v
+        usleep(300_000)
+        Self.post(key: 36, command: false, to: messages.processIdentifier) // return
+        let wanted = text.string.trimmingCharacters(in: .whitespacesAndNewlines)
+        for _ in 0..<30 {
+            usleep(200_000)
+            var sent = false
+            query("SELECT text FROM message WHERE ROWID > ? AND is_from_me = 1", [String(before)]) {
+                if Self.string($0, 0)?.trimmingCharacters(in: .whitespacesAndNewlines) == wanted { sent = true }
+            }
+            if sent { lastSent = Date(); return true }
+        }
+        log("a formatted send was not confirmed; sending it plainly")
+        return false
+    }
+
+    private func launchMessages() -> NSRunningApplication? {
+        _ = Self.run("/usr/bin/open", ["-g", "-b", "com.apple.MobileSMS"])
+        for _ in 0..<25 {
+            usleep(200_000)
+            if let app = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.MobileSMS").first { return app }
+        }
+        return nil
+    }
+
+    private static func post(key: CGKeyCode, command: Bool, to pid: pid_t) {
+        let source = CGEventSource(stateID: .privateState)
+        for down in [true, false] {
+            let event = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: down)
+            event?.flags = command ? .maskCommand : []
+            event?.postToPid(pid)
+            usleep(20_000)
+        }
+    }
+
+    /// Markdown's bold, italic and strikethrough as the attributes Messages reads from a paste.
+    static func formatted(_ markdown: String) -> NSAttributedString {
+        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        let parsed = (try? AttributedString(markdown: markdown, options: options)) ?? AttributedString(markdown)
+        let out = NSMutableAttributedString()
+        let base = NSFont.systemFont(ofSize: 13)
+        for run in parsed.runs {
+            let piece = String(parsed[run.range].characters)
+            var font = base
+            var attributes: [NSAttributedString.Key: Any] = [:]
+            if let intent = run.inlinePresentationIntent {
+                if intent.contains(.stronglyEmphasized) { font = NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask) }
+                if intent.contains(.emphasized) { font = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask) }
+                if intent.contains(.strikethrough) { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
+            }
+            attributes[.font] = font
+            out.append(NSAttributedString(string: piece, attributes: attributes))
+        }
+        return out
     }
 
     private static func run(_ tool: String, _ arguments: [String], input: String? = nil) -> (status: Int32, output: String) {
