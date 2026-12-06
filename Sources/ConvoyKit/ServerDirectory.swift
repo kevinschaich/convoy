@@ -25,6 +25,8 @@ final class ServerDirectory {
     }
 
     var onChange: (() -> Void)?
+    /// This device's own server, which is never listed among the servers it can view.
+    var ownServerID: String?
 
     private var servers: [String: KnownServer] = [:]
     private var lastSeen: [String: Date] = [:]
@@ -107,6 +109,27 @@ final class ServerDirectory {
         }
     }
 
+    /// Adds a server by an address typed by hand, for one not on this network, such as one reached
+    /// over Tailscale, and keeps it. Calls back on the main queue with what went wrong, or nil.
+    func add(address typed: String, completion: @escaping (String?) -> Void) {
+        let address = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !address.isEmpty else { return }
+        resolve(address: address) { [weak self] server in
+            guard let server else {
+                completion("Nothing answered at \(address). Check that Convoy is in Server Mode there and that this device can reach it.")
+                return
+            }
+            self?.remember(server.id)
+            completion(nil)
+        }
+    }
+
+    /// What to say when asking for an address.
+    static let addressPrompt = (
+        title: "Add a Mac by its address", placeholder: "everest.local or 100.101.102.103",
+        message: "For a Mac that is not on this network, such as one reached over Tailscale. It needs Convoy in Server Mode."
+    )
+
     static func endpoint(_ address: String) -> NWEndpoint? {
         let parts = address.split(separator: ":")
         guard let host = parts.first else { return nil }
@@ -175,7 +198,7 @@ final class ServerDirectory {
     /// not believed, and false is returned.
     @discardableResult
     private func found(_ hello: Hello, address: String?, certificate: String?) -> Bool {
-        guard hello.id != Server.identity else { return false }
+        guard hello.id != ownServerID else { return false }
         if let known = servers[hello.id]?.certificate, known != certificate { return false }
         var server = servers[hello.id] ?? KnownServer(id: hello.id, name: hello.name, addresses: [], remembered: false)
         if server.certificate == nil { server.certificate = certificate }
@@ -241,7 +264,7 @@ final class ServerDirectory {
     }
 }
 
-/// Reads the tailnet's machines from the Tailscale command, when Tailscale is installed.
+/// Reads the tailnet's machines from the Tailscale command, when Tailscale is installed on this Mac.
 enum Tailscale {
     private static let commandPaths = [
         "/usr/local/bin/tailscale", "/opt/homebrew/bin/tailscale",
@@ -249,6 +272,7 @@ enum Tailscale {
     ]
 
     static func onlinePeerAddresses() -> [String] {
+        #if os(macOS)
         guard let path = commandPaths.first(where: FileManager.default.isExecutableFile(atPath:)) else { return [] }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: path)
@@ -268,5 +292,10 @@ enum Tailscale {
             guard peer["Online"] as? Bool == true, (peer["OS"] as? String) == "macOS" else { return nil }
             return (peer["TailscaleIPs"] as? [String])?.first { !$0.contains(":") }
         }
+        #else
+        // An iPhone or iPad cannot ask Tailscale for its machines; servers seen before are still tried
+        // at their Tailscale addresses, and one can be added by its address.
+        return []
+        #endif
     }
 }

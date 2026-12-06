@@ -3,7 +3,8 @@ import CryptoKit
 import Darwin
 import Foundation
 
-/// Logs a Mac in at its login window by typing the password through that Mac's own Screen Sharing.
+/// Logs a Mac in at its login window by typing the password through that Mac's own Screen Sharing, from
+/// a Mac, an iPhone or an iPad.
 /// Nothing can type into the login window from outside macOS's own services, but Screen Sharing can,
 /// and it is reached here invisibly, through an SSH tunnel so the password never crosses the network
 /// in the clear.
@@ -14,24 +15,13 @@ import Foundation
 /// session only watches) and sends keys as events encrypted the same way. The control request and the
 /// encrypted key events are undocumented; they follow the open-source noVNC-ARD client.
 enum ScreenSharingLogin {
-    /// Types `password` and Return at the login window of `user@host`. Returns what went wrong, or nil
-    /// once the keys have been sent; whether they logged in is for the caller to check. Blocks; call
-    /// off the main queue.
-    static func logIn(user: String, host: String, password: String) -> String? {
-        guard let port = freeLocalPort() else { return "No local port for the tunnel" }
-        let tunnel = Process()
-        tunnel.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
-        tunnel.arguments = [
-            "-o", "BatchMode=yes", "-o", "ExitOnForwardFailure=yes", "-o", "StrictHostKeyChecking=accept-new",
-            "-o", "ConnectTimeout=8", "-N", "-L", "\(port):localhost:5900", "\(user)@\(host)",
-        ]
-        tunnel.standardOutput = FileHandle.nullDevice
-        tunnel.standardError = FileHandle.nullDevice
-        guard (try? tunnel.run()) != nil else { return "Could not open an SSH tunnel" }
-        defer { tunnel.terminate() }
+    /// Types `password` and Return at the login window of a Mac whose Screen Sharing is reached at
+    /// `localPort` on this device, through an SSH tunnel. Returns what went wrong, or nil once the keys
+    /// have been sent; whether they logged in is for the caller to check. Blocks; call off the main queue.
+    static func logIn(user: String, password: String, throughLocalPort localPort: UInt16) -> String? {
         var connection: Socket?
         for _ in 0..<80 where connection == nil {
-            connection = Socket(port: port)
+            connection = Socket(port: localPort)
             if connection == nil { usleep(100_000) }
         }
         guard let socket = connection else { return "Its Screen Sharing did not answer" }
@@ -130,8 +120,8 @@ enum ScreenSharingLogin {
         [UInt8(value >> 24), UInt8(value >> 16 & 0xFF), UInt8(value >> 8 & 0xFF), UInt8(value & 0xFF)]
     }
 
-    /// A port on this Mac nothing is using: the system picks one, which is then given back for the tunnel.
-    private static func freeLocalPort() -> UInt16? {
+    /// A port on this device nothing is using: the system picks one, which is then given back for the tunnel.
+    static func freeLocalPort() -> UInt16? {
         let descriptor = Darwin.socket(AF_INET, SOCK_STREAM, 0)
         guard descriptor >= 0 else { return nil }
         defer { close(descriptor) }

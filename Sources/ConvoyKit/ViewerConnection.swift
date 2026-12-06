@@ -449,7 +449,13 @@ final class ViewerConnection {
 
     private func makeDecoder(_ format: CMFormatDescription) {
         tearDownDecoder(keepFormat: true)
+        // The simulator has no hardware decoder of its own, so it may use a software one; a real
+        // device must decode in hardware.
+        #if targetEnvironment(simulator)
+        let specification = [kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder: true] as CFDictionary
+        #else
         let specification = [kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder: true] as CFDictionary
+        #endif
         let attributes = [
             kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary,
             kCVPixelBufferMetalCompatibilityKey: true,
@@ -462,7 +468,7 @@ final class ViewerConnection {
             allocator: kCFAllocatorDefault, formatDescription: format, decoderSpecification: specification,
             imageBufferAttributes: attributes, outputCallback: nil, decompressionSessionOut: &created)
         guard status == noErr, let session = created else {
-            DispatchQueue.main.async { self.onNotice?("this Mac could not start its hardware HEVC decoder (status \(status))") }
+            DispatchQueue.main.async { self.onNotice?("this device could not start its hardware HEVC decoder (status \(status))") }
             return
         }
         VTSessionSetProperty(session, key: kVTDecompressionPropertyKey_RealTime, value: kCFBooleanTrue)

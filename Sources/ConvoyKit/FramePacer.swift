@@ -1,6 +1,11 @@
 import AVFoundation
-import AppKit
 import CoreMedia
+import QuartzCore
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
 
 /// Puts one decoded picture on a renderer straight away.
 enum FramePresenter {
@@ -50,10 +55,15 @@ final class FramePacer: NSObject {
         self.show = show
     }
 
-    /// Call once the view is in a window, on the main thread.
-    func start(in view: NSView) {
+    /// Call once the view is in a window, on the main thread. On a Mac the refreshes follow the
+    /// display the view is on.
+    func start(in view: PlatformView) {
         guard link == nil else { return }
+        #if os(macOS)
         let link = view.displayLink(target: self, selector: #selector(refresh))
+        #else
+        let link = CADisplayLink(target: self, selector: #selector(refresh))
+        #endif
         link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
         link.add(to: .main, forMode: .common)
         self.link = link

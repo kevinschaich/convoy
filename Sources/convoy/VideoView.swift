@@ -10,13 +10,6 @@ final class VideoView: NSView, NSDraggingSource, NSFilePromiseProviderDelegate {
     private(set) var metalRenderer: MetalVideoRenderer?
     var onInput: ((InputEvent) -> Void)?
     var onClick: (() -> Void)?
-    /// What a drag of files over the picture is doing. Places are 0–1 from the picture's top-left.
-    enum FileDrag {
-        case entered(id: String, files: [URL], x: Double, y: Double)
-        case moved(id: String, x: Double, y: Double)
-        case left(id: String)
-        case dropped(id: String, files: [URL], x: Double, y: Double)
-    }
 
     /// Files being dragged on the server by the press now held: carried past the picture's edge,
     /// they become a drag on this Mac. Set when the server offers them.
@@ -120,10 +113,7 @@ final class VideoView: NSView, NSDraggingSource, NSFilePromiseProviderDelegate {
     }
 
     private var pictureRect: CGRect {
-        guard videoSize.width > 0, videoSize.height > 0, bounds.width > 0, bounds.height > 0 else { return bounds }
-        let scale = min(bounds.width / videoSize.width, bounds.height / videoSize.height)
-        let size = CGSize(width: videoSize.width * scale, height: videoSize.height * scale)
-        return CGRect(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2, width: size.width, height: size.height)
+        fittedPictureRect(for: videoSize, in: bounds)
     }
 
     private func droppedFiles(_ sender: NSDraggingInfo) -> [URL] {
@@ -133,9 +123,8 @@ final class VideoView: NSView, NSDraggingSource, NSFilePromiseProviderDelegate {
     }
 
     private func place(of sender: NSDraggingInfo) -> CGPoint {
-        let point = convert(sender.draggingLocation, from: nil)
-        let picture = pictureRect
-        return CGPoint(x: (point.x - picture.minX) / max(picture.width, 1), y: (point.y - picture.minY) / max(picture.height, 1))
+        let place = picturePlace(of: convert(sender.draggingLocation, from: nil), in: pictureRect)
+        return CGPoint(x: place.x, y: place.y)
     }
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
@@ -144,7 +133,7 @@ final class VideoView: NSView, NSDraggingSource, NSFilePromiseProviderDelegate {
         let id = UUID().uuidString
         fileDragID = id
         lastDragPlace = place(of: sender)
-        onFileDrag(.entered(id: id, files: files, x: Double(lastDragPlace.x), y: Double(lastDragPlace.y)))
+        onFileDrag(.entered(id: id, names: files.map(\.lastPathComponent), x: Double(lastDragPlace.x), y: Double(lastDragPlace.y)))
         return .copy
     }
 
@@ -174,15 +163,10 @@ final class VideoView: NSView, NSDraggingSource, NSFilePromiseProviderDelegate {
 
     private func send(_ kind: InputEvent.Kind, _ event: NSEvent, button: Int = 0) {
         guard let onInput else { return }
-        let point = convert(event.locationInWindow, from: nil)
-        let picture = pictureRect
-        var input = InputEvent(kind: kind)
-        input.x = Double((point.x - picture.minX) / max(picture.width, 1))
-        input.y = Double((point.y - picture.minY) / max(picture.height, 1))
-        input.button = button
-        input.clickCount = max(event.clickCount, 1)
-        input.flags = UInt64(event.modifierFlags.intersection(.deviceIndependentFlagsMask).rawValue)
-        onInput(input)
+        onInput(.pointer(
+            kind, at: convert(event.locationInWindow, from: nil), in: pictureRect, button: button,
+            clickCount: max(event.clickCount, 1),
+            flags: UInt64(event.modifierFlags.intersection(.deviceIndependentFlagsMask).rawValue)))
     }
 
     override func mouseDown(with event: NSEvent) {

@@ -21,7 +21,8 @@ other, click its live tile in the menu to open it in a window.
 - **Show Stream Info** in the same menu puts the resolution, frame rate, bitrate, colour depth, HDR
   state and dropped frames over the corner of the picture.
 - **Finds servers by itself** on the same network or the same Tailscale network, and uses a wired
-  connection when both Macs have one.
+  connection when both Macs have one. A Mac it doesn't find is added once with **Add Mac by
+  Address…** in the menu (**+** on an iPhone or iPad).
 - **Pin an app to your Dock.** **Pin to Dock** in the settings menu puts the server's front app in your
   Dock, with its own icon. It opens in a window of its own, sized to the app; resizing the window
   resizes the app.
@@ -30,7 +31,17 @@ other, click its live tile in the menu to open it in a window.
 - **Remember the server's password** (settings menu, off by default) and Convoy types it at the
   server's lock screen for you. It stays in your Mac's keychain.
 - **SSH from the menu.** Each server's tile offers **New SSH Session** in your terminal app, or
-  **Set Up SSH** if this Mac's key isn't on it yet.
+  **Set Up SSH** if this Mac's key isn't on it yet. An iPhone or iPad makes a key of its own, and
+  opens sessions in an SSH app such as Blink or Termius if you have one.
+- **View from an iPhone or iPad.** The same viewer runs on both: your Macs appear as live tiles, and a
+  tap opens one full screen at the device's own resolution and refresh rate. Tap to click, drag to drag,
+  two fingers to scroll, a long press or two-finger tap to right-click, and pinch to zoom in. On an
+  iPad a trackpad or mouse works as the Mac's pointer and a keyboard types with every shortcut; the
+  on-screen keyboard has a row with Escape, Tab, ⌃, ⌥, ⌘ and the arrows. Drag files from another app
+  onto the picture to drop them on the Mac; drag a file on the Mac to the edge of the picture and a
+  card appears that you can drag into another app or tap to save in Files. **Pin** an app from the
+  settings menu and it gets a tile of its own that opens just that app. Unlock Disk and Log In work
+  from here too.
 - **Let AI agents use your Macs.** Convoy runs an MCP server on your Mac. Choose **Copy MCP Setup for
   AI Agents** in its menu and paste the command into a terminal to add it to Claude Code; other agents
   take the address in it. Agents can see each Mac's screen, click, type and press keys there, run
@@ -74,6 +85,8 @@ Convoy runs on Apple silicon Macs with macOS 15 or later. Install it on each Mac
 Until releases are signed, each update counts as a new app to macOS: it asks for Screen Recording and
 Accessibility again, and your keychain asks once before Convoy can use a saved password.
 
+The iPhone and iPad app isn't on the App Store yet; to try it, build it yourself as below.
+
 ## Run locally
 
 To build it yourself instead, you need Xcode's Swift toolchain:
@@ -91,3 +104,14 @@ scripts/install.sh you@other-mac.local
 
 On the server Mac, open Convoy, tick **Server Mode**, and allow Screen Recording and Accessibility
 when macOS asks.
+
+For the iPhone and iPad app (iOS 18 or later), connect and unlock the device, then:
+
+```bash
+scripts/install-ios.sh
+```
+
+It signs with the Apple developer account signed in to Xcode and registers a new device with it the
+first time. The first time it installs, trust the developer on the device in Settings › General › VPN &
+Device Management, and allow Convoy to find devices on your local network when it asks. `scripts/install-ios.sh --simulator` puts it on
+a running simulator instead.

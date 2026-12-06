@@ -1,5 +1,7 @@
 .build/
 .swiftpm/
 *.xcodeproj
+!ios/Convoy.xcodeproj
+xcuserdata/
 .DS_Store
 build/

@@ -26,6 +26,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        ServerDirectory.shared.ownServerID = Server.identity
         if let pinned = PinnedApps.launch {
             startAsShortcut(to: pinned.app, on: pinned.server)
             return
@@ -122,6 +123,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         menu.addItem(.separator())
         if !isServer {
+            let add = NSMenuItem(title: "Add Mac by Address…", action: #selector(addByAddress), keyEquivalent: "")
+            add.target = self
+            add.toolTip = "For a Mac that is not on this network and is not found by itself"
+            menu.addItem(add)
             let agents = NSMenuItem(title: "Copy MCP Setup for AI Agents", action: #selector(copyAgentSetup), keyEquivalent: "")
             agents.target = self
             agents.toolTip = "Copies the command that adds Convoy to Claude Code; the address alone works in other agents"
@@ -155,6 +160,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func copyAgentSetup() {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString("claude mcp add --transport http convoy \(MCPServer.shared.address)", forType: .string)
+    }
+
+    /// Asks for the address of a Mac in Server Mode that is not found by itself, and keeps it.
+    @objc private func addByAddress() {
+        let prompt = ServerDirectory.addressPrompt
+        let alert = NSAlert()
+        alert.messageText = prompt.title
+        alert.informativeText = prompt.message
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
+        field.placeholderString = prompt.placeholder
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Add")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = field
+        NSApp.activate(ignoringOtherApps: true)
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        ServerDirectory.shared.add(address: field.stringValue) { problem in
+            guard let problem else { return }
+            let failure = NSAlert()
+            failure.messageText = "Couldn't add that Mac"
+            failure.informativeText = problem
+            failure.runModal()
+        }
     }
 
     @objc private func toggleServer() {

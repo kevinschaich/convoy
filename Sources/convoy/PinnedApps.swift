@@ -1,11 +1,6 @@
 import AppKit
 
 /// An app on a server that a viewer window shows by itself.
-struct PinnedApp: Equatable {
-    var bundleID: String
-    var name: String
-}
-
 /// Shortcuts in this Mac's Dock to apps on a server. Each is a small app of its own, with the remote
 /// app's name and icon, that shows that one app in a window. Being its own app is what gives it its
 /// own icon in the Dock and in ⌘Tab; inside, it is a copy of Convoy told what to open.

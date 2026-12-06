@@ -8,12 +8,14 @@ import Security
 /// it against. Instead a viewer remembers each server's certificate the first time it sees it, and
 /// from then on connects to that server only while it shows the same one, as SSH does with host keys.
 enum Encryption {
+    #if os(macOS)
     /// The server's certificate and its private key, made once and kept in Application Support.
     /// Nil if it could not be made; a server then does not start, rather than send anything in the clear.
     static let serverIdentity: sec_identity_t? = {
         guard let identity = loadIdentity() ?? makeIdentity() else { return nil }
         return sec_identity_create(identity)
     }()
+    #endif
 
     /// A certificate's SHA-256, written as hex: what a viewer remembers it by.
     static func fingerprint(of certificate: SecCertificate) -> String {
@@ -48,6 +50,9 @@ enum Encryption {
     }
 
     private static let verifyQueue = DispatchQueue(label: "convoy.tls-verify")
+
+    // Only a Mac is a server, so only a Mac makes a certificate of its own.
+    #if os(macOS)
     private static let passphrase = "convoy"
 
     private static var identityFile: URL {
@@ -100,6 +105,7 @@ enum Encryption {
         process.waitUntilExit()
         return process.terminationStatus == 0
     }
+    #endif
 }
 
 /// Which certificate the far side of a connection showed, and whether it was refused for not being

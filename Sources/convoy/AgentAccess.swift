@@ -40,15 +40,8 @@ final class AgentSession {
     fileprivate init(server: KnownServer, onClose: @escaping (String) -> Void) {
         self.server = server
         self.onClose = onClose
-        let id = server.id
-        let fixed = server.addresses.compactMap(ServerDirectory.endpoint)
-        let request = StreamRequest(mode: .agent, pixelWidth: 1600, pixelHeight: 1000, framesPerSecond: 5)
-        connection = ViewerConnection(request: request) {
-            let known = DispatchQueue.main.sync { ServerDirectory.shared.endpoints(for: id) }
-            return known.isEmpty ? fixed : known
-        }
-        connection.trustedCertificate = { DispatchQueue.main.sync { ServerDirectory.shared.trustedCertificate(for: id) } }
-        connection.onCertificate = { certificate in ServerDirectory.shared.trust(certificate, for: id) }
+        connection = ViewerConnection.toServer(
+            server, request: StreamRequest(mode: .agent, pixelWidth: 1600, pixelHeight: 1000, framesPerSecond: 5))
         connection.onStream = { [weak self] description in
             guard let self else { return }
             self.lock.lock()

@@ -4,7 +4,8 @@
 
 A native Mac menu bar app that streams one Mac's screen to another. One app runs on both Macs: with
 Server Mode ticked it is a server with no settings; otherwise its menu lists servers and opens viewer
-windows. It is listed on kevinschaich.com as a README-only project (`"demo": false`).
+windows. An iPhone and iPad app is a viewer only. It is listed on kevinschaich.com as a README-only
+project (`"demo": false`).
 
 ## Build and install
 
@@ -17,29 +18,67 @@ windows. It is listed on kevinschaich.com as a README-only project (`"demo": fal
 - `scripts/install.sh [ssh destination …]` installs it in `/Applications` here and on the named Macs. A
   running copy on another Mac restarts itself into the new version (`SIGUSR2`), with nothing opening
   on its screen.
+- `scripts/install-ios.sh` builds the iPhone and iPad app from `ios/Convoy.xcodeproj` with `xcodebuild`
+  and installs it on every paired device that can be reached; `--simulator` installs on the booted
+  simulators. Kevin never opens the Xcode app: change the project file by hand or in a script. It
+  signs automatically with team KG72BVFFY7 (Kevin's), and its folders are synchronized groups, so a
+  new Swift file needs no project change. It is not in the release workflow yet.
+- `scripts/make-icon.sh` draws both apps' icons from `scripts/make-icon.swift`.
 
 ## Where things live
 
-- `Sources/convoy/Wire.swift`: every message between the two sides. Both sides ship in one app, so
-  change them together.
-- Server: `Server.swift` (sessions, what to stream), `StreamPipeline.swift` (capture, encode, send),
-  `Displays.swift` (the display made for a viewer), `InputInjector.swift`.
-- Viewer: `ViewerConnection.swift` (connect, decode, numbers), `ViewerWindow.swift` (window, settings
-  menu), `MetalVideoRenderer.swift` (draws the picture), `StreamInfoOverlay.swift`, `MenuWall.swift`
-  (the menu's live tiles).
-- Both: `Encryption.swift` (TLS and certificate pinning), `SavedPasswords.swift` (keychain).
+- `Sources/ConvoyKit`: everything the Mac, iPhone and iPad share. SwiftPM builds it into the Mac app
+  as part of one module with `Sources/convoy`, and the iOS project builds it with `Sources/ConvoyMobile`
+  the same way, so shared code needs no `public`. Platform differences stay inside it as `#if os(macOS)`.
+  - `Wire.swift`: every message between viewer and server. Both sides ship together, so change them
+    together.
+  - `ViewerSession.swift`: one viewer's session (connect, certificate, sound, clipboard, saved password
+    at the lock screen, status text, stats). The Mac window and the iOS screen both drive it.
+  - `ViewerConnection.swift` (connect, decode, numbers), `MetalVideoRenderer.swift` (draws the
+    picture), `FramePacer.swift`, `AudioPlayer.swift`, `Clipboard.swift`, `ServerDirectory.swift`
+    (finding servers), `ViewerSettings.swift` (per-server choices and the stream info readings),
+    `ViewerDisplay.swift` (the screen a picture is made for, its sizes and the request),
+    `SettingsMenu.swift` (what the viewer's settings menu holds and does, and the Remember Password
+    prompt; each platform only draws it), `StreamInfoPanel.swift` (the SwiftUI panel both host),
+    `ServerTile.swift` (the SwiftUI live tile, in the Mac's menu and the iOS list) and `SSHTile.swift`
+    (the SSH row under it), `SSHAccess.swift` (every SSH decision: state, Set Up, Unlock Disk, Log In,
+    following a start-up; a platform supplies only an `SSHTransport`), `ScreenSharingLogin.swift`
+    (logging in at the login window through a tunnel)., `Link.swift` and `Encryption.swift` (TLS and certificate pinning), `SavedPasswords.swift`
+    (keychain).
+- Server (Mac only, `Sources/convoy`): `Server.swift` (sessions, what to stream), `StreamPipeline.swift`
+  (capture, encode, send), `Displays.swift` (the display made for a viewer), `InputInjector.swift`.
+- Mac viewer: `ViewerWindow.swift` (window, settings menu), `VideoView.swift`, `StreamInfoOverlay.swift`,
+  `MenuWall.swift` (the menu's live tiles), `KeyboardGrab.swift`.
+- iPhone and iPad (`Sources/ConvoyMobile`): `ConvoyApp.swift` (the list of Macs and its live tiles,
+  `convoy://<name>` links), `StreamViewController.swift` (the full-screen viewer and its bar),
+  `StreamView.swift` (picture, touch, pointer and hardware keys), `KeyboardField.swift` (on-screen
+  keyboard and its row of Mac keys), `MacKeys.swift` (USB key usages to Mac key codes),
+  `DeviceDisplay.swift` (this device's screen as a `ViewerDisplay`), `FileTransfer.swift` (dropping
+  files on the Mac, and the card for files taken off it), `AppPins.swift` (apps pinned to the list),
+  `DeviceSSH.swift` (the SSH transport through SwiftNIO SSH and this device's own key).
 - One app at a time: `PinnedApps.swift` (Dock shortcuts, which are copies of Convoy told which app to
   open), `AppWindows.swift` (finding and resizing the app's window on the server).
 - AI agents: `MCPServer.swift` (the MCP server on 127.0.0.1:48230 behind a token, and its tools),
   `AgentAccess.swift` (one agent connection per server: screenshots and input).
 - Files: `DropPerformer.swift` (holding and dropping a real drag on the server).
-- SSH: `SSHAccess.swift` (checks, sessions, key setup, unlocking a disk after a restart),
-  `ScreenSharingLogin.swift` (logging a Mac in at its login window by typing through its own Screen
-  Sharing, over an SSH tunnel).
+- SSH on a Mac: `MacSSH.swift` (the transport through `/usr/bin/ssh`, plus what only a Mac does:
+  commands for agents, restarting, answering ssh's password question).
 
 ## Rules
 
-- Hardware encode and decode only; never fall back to software.
+- Hardware encode and decode only; never fall back to software. The one exception is the iOS
+  simulator, which has no hardware decoder.
+- SSH decisions live once in `ConvoyKit/SSHAccess.swift`; never add them to a transport. A device
+  checks servers with its key only, because a Mac waiting after a restart refuses keys and spends a
+  password attempt on every password. iOS has SwiftNIO SSH, which offers password but not
+  keyboard-interactive sign-in; whether a waiting Mac's own SSH server unlocks with plain password
+  sign-in has not been tried from an iPhone yet. Each platform keeps host keys trust-on-first-use,
+  the iOS one apart for the server a Mac runs while waiting after a restart.
+- The iOS project's only packages are Apple's swift-nio and swift-nio-ssh (and what they bring);
+  `Package.resolved` under the project pins them.
+- An iPhone or iPad is a viewer only: iOS lets no app capture or control other apps. It asks for a
+  display of its own screen's pixels and refresh rate; an iPhone always asks for a wide one. Input
+  arrives as the same `InputEvent`s a Mac viewer sends, with Mac key codes and CGEventFlags.
 - The server has no settings. A viewer window's settings are in its title bar menu and are applied by
   the server; the display, its refresh rate and its scaling sizes always come from the screen the
   viewer window is on.
@@ -69,14 +108,15 @@ windows. It is listed on kevinschaich.com as a README-only project (`"demo": fal
   removes the job and its folder, also when the run is stopped or its connection drops. Over SSH,
   commands run in the account's login shell.
 - A saved password is read only by Convoy itself. ssh gets it by starting Convoy as its askpass
-  program (`CONVOY_ASKPASS_SERVER`), and sudo on a server (restart, run_command with sudo) reads it
+  program (`CONVOY_ASKPASS_SERVER`), and sudo on a server (restart, run_command as root) reads it
   from standard input; it is never written to a file or put on a command line.
 
 ## Approved exceptions
 
 - **Stack** (shared rule: Vite + React + TypeScript + Tailwind 4 + bun). Convoy is a native Swift
   app built with SwiftPM, because it needs ScreenCaptureKit, VideoToolbox and Metal. Approved by
-  Kevin on 2026-12-04.
+  Kevin on 2026-12-04. The iPhone and iPad app is native Swift too (UIKit and SwiftUI), built with
+  `xcodebuild` because SwiftPM cannot make an iOS app; Kevin asked for it on 2026-12-05.
 - **Copy** (shared rule: never put counts, timings or sizes in the UI). The viewer shows the stream's
   resolution, frame rate, bitrate and dropped frames in its title bar, and resolution, frame rate,
   bitrate, colour depth, HDR and dropped frames in the Show Stream Info panel, because those readings are what a screen sharing
