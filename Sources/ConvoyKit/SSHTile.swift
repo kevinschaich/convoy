@@ -42,10 +42,13 @@ final class SSHTileState: ObservableObject {
         case nil: break
         case .checking?: note = "Checking SSH…"
         case .ready?:
-            // Nothing to press where no app can open an SSH session.
+            // Nothing to press where no app can open an SSH session, so the tile says SSH works and why
+            // there is no button, rather than the Set Up button just going away.
             if access.transport.opensSessions {
                 title = "New SSH Session"
                 action = { access.openSession(server) }
+            } else {
+                note = "SSH works · get Blink or Termius for sessions"
             }
         case .atLoginWindow?:
             title = "Log In"
