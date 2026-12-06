@@ -72,10 +72,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             ServerDirectory.shared.stop()
             MCPServer.shared.stop()
             Server.shared.start()
+            MessagesAgent.shared.start()
             // A server starts with its user's login, so after a restart it is back once someone logs in.
             try? SMAppService.mainApp.register()
         } else {
             Server.shared.stop()
+            MessagesAgent.shared.stop()
             ServerDirectory.shared.start()
             MCPServer.shared.start()
             // Once the servers have answered: which of them this Mac can reach over SSH without a password.

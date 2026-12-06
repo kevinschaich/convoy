@@ -103,22 +103,30 @@ extension SSHAccess {
     }
 
     /// Copies a file or folder between this Mac and a server with this Mac's key, `sending` from here
-    /// to there or fetching from there to here. A relative remote path is in the account's home folder;
-    /// missing folders on the receiving side are made. Blocks; call off the main queue.
+    /// to there or fetching from there to here. A folder replaces what is at the other path, as a copy
+    /// does, never landing inside it; a relative remote path is in the account's home folder; missing
+    /// folders on the receiving side are made. Blocks; call off the main queue.
     static func copy(local: String, remote: String, sending: Bool, on server: KnownServer) -> (status: Int32, output: String)? {
         guard let target = target(for: server) else { return nil }
-        let options = ["-q", "-r", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "StrictHostKeyChecking=accept-new"]
         let there = "\(target.destination):\(remote)"
+        let folder: Bool
         if sending {
-            let folder = (remote as NSString).deletingLastPathComponent
-            if !folder.isEmpty, run("mkdir -p " + quoted(folder), on: server, timeoutSeconds: 30)?.status != 0 {
-                return (1, "Could not make \(folder) on \(server.name)")
+            var isFolder: ObjCBool = false
+            folder = FileManager.default.fileExists(atPath: local, isDirectory: &isFolder) && isFolder.boolValue
+            let parent = (remote as NSString).deletingLastPathComponent
+            if !parent.isEmpty, run("mkdir -p " + quoted(parent), on: server, timeoutSeconds: 30)?.status != 0 {
+                return (1, "Could not make \(parent) on \(server.name)")
             }
         } else {
+            folder = run("test -d " + quoted(remote), on: server, timeoutSeconds: 30)?.status == 0
             try? FileManager.default.createDirectory(
                 atPath: (local as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
         }
-        let result = run("/usr/bin/scp", options + (sending ? [local, there] : [there, local]), timeoutSeconds: 600)
+        // A trailing slash on a folder makes rsync fill the destination with its contents.
+        let slash = folder ? "/" : ""
+        let ssh = "ssh -o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=accept-new"
+        let ends = sending ? [local + slash, there + slash] : [there + slash, local + slash]
+        let result = run("/usr/bin/rsync", ["-a", "--delete", "-e", ssh] + ends, timeoutSeconds: 600)
         return (result.status, result.output)
     }
 
@@ -256,7 +264,7 @@ extension SSHAccess {
         NSWorkspace.shared.open(file)
     }
 
-    fileprivate static func quoted(_ text: String) -> String {
+    static func quoted(_ text: String) -> String {
         "'" + text.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 

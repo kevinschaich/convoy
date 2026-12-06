@@ -62,7 +62,9 @@ project (`"demo": false`).
   `AgentAccess.swift` (one agent connection per server: screenshots and input).
 - Files: `DropPerformer.swift` (holding and dropping a real drag on the server).
 - SSH on a Mac: `MacSSH.swift` (the transport through `/usr/bin/ssh`, plus what only a Mac does:
-  commands for agents, restarting, answering ssh's password question).
+  commands for agents, copying files with rsync, restarting, answering ssh's password question).
+- Messages agent (server): `MessagesAgent.swift` (texts from allowed handles to an agent command and
+  its replies back, as Anthropic's iMessage plugin does it: chat.db read-only, AppleScript to send).
 
 ## Rules
 
@@ -110,6 +112,13 @@ project (`"demo": false`).
 - A saved password is read only by Convoy itself. ssh gets it by starting Convoy as its askpass
   program (`CONVOY_ASKPASS_SERVER`), and sudo on a server (restart, run_command as root) reads it
   from standard input; it is never written to a file or put on a command line.
+
+- The Messages agent is set up only from a viewer (the messages_agent tool writes
+  `~/Library/Application Support/Convoy/messages-agent.json` on the server over SSH); the server has no
+  setting for it. It reads chat.db (Full Disk Access) and sends through Messages' AppleScript, which
+  needs the Apple Events entitlement and `NSAppleEventsUsageDescription` (`scripts/bundle.sh`) and works
+  with the screen locked. It never uses private API or Accessibility. Replies are plain text: Messages
+  shows Markdown as its symbols. Its log is `~/Library/Logs/Convoy/messages-agent.log`.
 
 ## Approved exceptions
 

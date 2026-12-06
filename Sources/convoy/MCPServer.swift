@@ -254,6 +254,23 @@ private enum MCPProtocol {
                     "description": "send (default): from this Mac to that one. fetch: from that Mac to this one",
                 ],
             ], required: ["local_path", "remote_path"]),
+        tool(
+            "messages_agent",
+            """
+                Sets up, changes or reads the Mac's Messages agent: people text that Mac over iMessage and an AI agent \
+                there (Claude Code's CLI, or a script that runs it) answers, one conversation carried on across texts. \
+                It reads Messages' database and sends with AppleScript, so it works with the screen locked. With only \
+                machine given it reports how it is set up and its latest log lines. Convoy there needs Full Disk Access.
+                """,
+            [
+                "handles": [
+                    "type": "array", "items": ["type": "string"],
+                    "description": "Phone numbers (+14155550123) or Apple ID emails allowed to text it; anyone else is ignored",
+                ],
+                "command": ["type": "string", "description": "The agent's command on that Mac, e.g. ~/.local/bin/claude or a wrapper script"],
+                "directory": ["type": "string", "description": "The folder its turns run in (default the home folder)"],
+                "enabled": ["type": "boolean", "description": "false turns it off and keeps its setup"],
+            ]),
         tool("restart", "Restarts the Mac. Where it can, it comes back unlocked and logged in by itself. Needs its password saved in Convoy."),
         tool("unlock_disk", "After a restart, unlocks a FileVault disk over SSH with the saved password, then logs in."),
         tool("log_in", "Logs the Mac in at its login window with the saved password."),
@@ -308,6 +325,8 @@ private enum MCPTools {
             }
             let done = sending ? "Copied \(local) to \(server.name):\(remote)" : "Copied \(server.name):\(remote) to \(local)"
             return result.status == 0 ? text(done) : failure("Copy failed: \(result.output.prefix(300))")
+        case "messages_agent":
+            return messagesAgent(on: server, arguments)
         case "restart":
             return text(SSHAccess.restart(server))
         case "unlock_disk":
@@ -354,6 +373,36 @@ private enum MCPTools {
         }
         let body = "exit status \(result.status)\n" + result.output
         return result.status == 0 ? text(body) : failure(body)
+    }
+
+    /// Writes the Messages agent's setup on a server (the server reads it within a second) and reports it.
+    private static func messagesAgent(on server: KnownServer, _ arguments: [String: Any]) -> [String: Any] {
+        let file = "Library/Application Support/Convoy/messages-agent.json"
+        let log = "Library/Logs/Convoy/messages-agent.log"
+        let changes = ["handles", "command", "directory", "enabled"].filter { arguments[$0] != nil }
+        if !changes.isEmpty {
+            guard let current = SSHAccess.run("cat \(SSHAccess.quoted(file)) 2>/dev/null", on: server, timeoutSeconds: 20) else {
+                return failure("Convoy does not know \(server.name)'s SSH account yet")
+            }
+            var config = (try? JSONSerialization.jsonObject(with: Data(current.output.utf8))) as? [String: Any] ?? [:]
+            for key in changes { config[key] = arguments[key] }
+            if config["directory"] == nil { config["directory"] = "~" }
+            if config["enabled"] == nil { config["enabled"] = true }
+            guard (config["handles"] as? [String])?.isEmpty == false, (config["command"] as? String)?.isEmpty == false else {
+                return failure("The agent needs handles (who may text it) and command (what answers)")
+            }
+            let data = try! JSONSerialization.data(withJSONObject: config, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+            let write = "mkdir -p \"$(dirname \(SSHAccess.quoted(file)))\" && echo \(data.base64EncodedString()) | base64 -D > \(SSHAccess.quoted(file))"
+            guard let result = SSHAccess.run(write, on: server, timeoutSeconds: 20), result.status == 0 else {
+                return failure("Could not write its setup on \(server.name)")
+            }
+            sleep(2) // the server notices within a second and logs it
+        }
+        let read = "cat \(SSHAccess.quoted(file)) 2>/dev/null || echo 'Not set up.'; echo; echo 'Latest log:'; tail -n 15 \(SSHAccess.quoted(log)) 2>/dev/null"
+        guard let result = SSHAccess.run(read, on: server, timeoutSeconds: 20) else {
+            return failure("Convoy does not know \(server.name)'s SSH account yet")
+        }
+        return text(result.output)
     }
 
     /// Brings `app` to the front when one is named. Nil when input may go ahead, else why not.

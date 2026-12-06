@@ -46,8 +46,12 @@ other, click its live tile in the menu to open it in a window.
   AI Agents** in its menu and paste the command into a terminal to add it to Claude Code; other agents
   take the address in it. Agents can see each Mac's screen, click, type and press keys there, run
   commands over SSH (as root too, with its password remembered, or inside the session at its screen),
-  and restart, unlock and log in a Mac. Only your Mac can reach it, and nothing is typed at a locked
-  screen except its saved password.
+  copy files both ways, and restart, unlock and log in a Mac. Only your Mac can reach it, and nothing
+  is typed at a locked screen except its saved password.
+- **Text an AI agent on a server.** An agent's messages_agent tool sets up a server so the people you
+  name can text it over iMessage and an agent there (such as Claude Code) answers, one conversation
+  carried across texts, also while its screen is locked. Convoy on the server needs Full Disk Access
+  and asks once to control Messages.
 - **Bring a server back after a restart.** A FileVault Mac on macOS 26 or later waits after a restart
   until its disk is unlocked. **Unlock Disk** under its tile unlocks it over SSH and, with its password
   remembered, logs it in, and Convoy starts there by itself. This needs Remote Login and Screen

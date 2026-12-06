@@ -32,10 +32,19 @@ cat > "$app/Contents/Info.plist" <<PLIST
     <key>LSUIElement</key><true/>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSLocalNetworkUsageDescription</key><string>Convoy finds and connects to your other Macs on this network.</string>
+    <key>NSAppleEventsUsageDescription</key><string>Convoy's Messages agent sends its replies with Messages.</string>
     <key>NSBonjourServices</key><array><string>_convoy._tcp</string></array>
 </dict>
 </plist>
 PLIST
+
+# The hardened runtime refuses to send Apple Events (the Messages agent's replies) without this.
+entitlements=build/Convoy.entitlements
+cat > "$entitlements" <<ENT
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>com.apple.security.automation.apple-events</key><true/></dict></plist>
+ENT
 
 identities=$(security find-identity -v -p codesigning)
 identity=${CONVOY_SIGNING_IDENTITY:-$(print -r -- "$identities" | awk -F'"' '/Developer ID Application/ {print $2; exit}')}
@@ -45,6 +54,6 @@ if [[ -z $identity ]]; then
 else
     # A secure timestamp is required for notarization; it needs the network, so only for Developer ID.
     timestamp=$([[ $identity == "Developer ID Application"* ]] && print -- --timestamp || print -- --timestamp=none)
-    codesign --force --options runtime $timestamp --sign "$identity" --identifier com.kevinschaich.Convoy "$app"
+    codesign --force --options runtime --entitlements "$entitlements" $timestamp --sign "$identity" --identifier com.kevinschaich.Convoy "$app"
 fi
 echo "built $app $version ($build), signed with ${identity:-an ad-hoc signature}"
