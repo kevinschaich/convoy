@@ -55,7 +55,11 @@ project (`"demo": false`).
   keyboard and its row of Mac keys), `MacKeys.swift` (USB key usages to Mac key codes),
   `DeviceDisplay.swift` (this device's screen as a `ViewerDisplay`), `FileTransfer.swift` (dropping
   files on the Mac, and the card for files taken off it), `AppPins.swift` (apps pinned to the list),
-  `DeviceSSH.swift` (the SSH transport through SwiftNIO SSH and this device's own key).
+  `DeviceSSH.swift` (the SSH transport through SwiftNIO SSH and this device's own key, and its login
+  shell), `TerminalViewController.swift` (New SSH Session: Convoy's own terminal, SwiftTerm 1.99.3 pinned
+  exactly; hold to select, Copy/Paste through UIEditMenuInteraction since SwiftTerm's UIMenuController menu
+  no longer draws, links opened on a tap since SwiftTerm finds plain URLs only under a hovering pointer).
+  A debug build launched with `CONVOY_TERMINAL=user@host` opens a terminal at once and prints its key.
 - One app at a time: `PinnedApps.swift` (Dock shortcuts, which are copies of Convoy told which app to
   open), `AppWindows.swift` (finding and resizing the app's window on the server).
 - AI agents: `MCPServer.swift` (the MCP server on 127.0.0.1:48230 behind a token, and its tools),

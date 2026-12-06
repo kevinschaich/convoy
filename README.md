@@ -32,7 +32,7 @@ other, click its live tile in the menu to open it in a window.
   server's lock screen for you. It stays in your Mac's keychain.
 - **SSH from the menu.** Each server's tile offers **New SSH Session** in your terminal app, or
   **Set Up SSH** if this Mac's key isn't on it yet. An iPhone or iPad makes a key of its own, and
-  opens sessions in an SSH app such as Blink or Termius if you have one.
+  opens SSH sessions in a terminal of its own: hold to select and copy, paste from the key row, tap a link to open it.
 - **View from an iPhone or iPad.** The same viewer runs on both: your Macs appear as live tiles, and a
   tap opens one full screen at the device's own resolution and refresh rate. Tap to click, drag to drag,
   two fingers to scroll, a long press or two-finger tap to right-click, and pinch to zoom in. On an

@@ -11,6 +11,15 @@ struct ConvoyApp: App {
         try? AVAudioSession.sharedInstance().setActive(true)
         ServerDirectory.shared.start()
         (SSHAccess.shared.transport as? DeviceSSHTransport)?.askForPassword = askForPassword
+        #if DEBUG
+        // CONVOY_TERMINAL=user@host opens a terminal on launch (for looking at it in the simulator), and
+        // prints this device's public key so it can be put on that host.
+        if let destination = ProcessInfo.processInfo.environment["CONVOY_TERMINAL"], let at = destination.firstIndex(of: "@") {
+            print("convoy-key: " + DeviceSSHKey.publicKeyLine)
+            let target = SSHTarget(user: String(destination[..<at]), host: String(destination[destination.index(after: at)...]))
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { SSHAccess.shared.transport.openSession(target) }
+        }
+        #endif
     }
 
     var body: some Scene {

@@ -9,14 +9,14 @@ cd "$(dirname "$0")/.."
 
 if [[ ${1:-} == --simulator ]]; then
     xcodebuild -project ios/Convoy.xcodeproj -scheme Convoy -configuration Debug -destination 'generic/platform=iOS Simulator' \
-        -derivedDataPath build/ios -quiet build
+        -derivedDataPath build/ios -skipPackagePluginValidation -quiet build
     xcrun simctl install booted build/ios/Build/Products/Debug-iphonesimulator/Convoy.app
     echo "installed on the booted simulators"
     exit 0
 fi
 
 xcodebuild -project ios/Convoy.xcodeproj -scheme Convoy -configuration Release -destination 'generic/platform=iOS' \
-    -derivedDataPath build/ios -allowProvisioningUpdates -allowProvisioningDeviceRegistration -quiet build
+    -derivedDataPath build/ios -skipPackagePluginValidation -allowProvisioningUpdates -allowProvisioningDeviceRegistration -quiet build
 app=build/ios/Build/Products/Release-iphoneos/Convoy.app
 
 list=$(mktemp)

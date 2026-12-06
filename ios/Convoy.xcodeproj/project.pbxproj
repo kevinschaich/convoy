@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		C0A100000000000000000081 /* NIOSSH in Frameworks */ = {isa = PBXBuildFile; productRef = C0A100000000000000000091 /* NIOSSH */; };
+		C0A100000000000000000084 /* SwiftTerm in Frameworks */ = {isa = PBXBuildFile; productRef = C0A100000000000000000094 /* SwiftTerm */; };
 		C0A100000000000000000082 /* NIOPosix in Frameworks */ = {isa = PBXBuildFile; productRef = C0A100000000000000000092 /* NIOPosix */; };
 		C0A100000000000000000083 /* NIOCore in Frameworks */ = {isa = PBXBuildFile; productRef = C0A100000000000000000093 /* NIOCore */; };
 /* End PBXBuildFile section */
@@ -37,6 +38,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				C0A100000000000000000081 /* NIOSSH in Frameworks */,
+				C0A100000000000000000084 /* SwiftTerm in Frameworks */,
 				C0A100000000000000000082 /* NIOPosix in Frameworks */,
 				C0A100000000000000000083 /* NIOCore in Frameworks */,
 			);
@@ -86,6 +88,7 @@
 				C0A100000000000000000091 /* NIOSSH */,
 				C0A100000000000000000092 /* NIOPosix */,
 				C0A100000000000000000093 /* NIOCore */,
+				C0A100000000000000000094 /* SwiftTerm */,
 			);
 			productName = Convoy;
 			productReference = C0A100000000000000000010 /* Convoy.app */;
@@ -113,6 +116,7 @@
 			packageReferences = (
 				C0A100000000000000000085 /* XCRemoteSwiftPackageReference "swift-nio-ssh" */,
 				C0A100000000000000000086 /* XCRemoteSwiftPackageReference "swift-nio" */,
+				C0A100000000000000000087 /* XCRemoteSwiftPackageReference "SwiftTerm" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = C0A100000000000000000031 /* Products */;
@@ -271,6 +275,14 @@
 				minimumVersion = 2.65.0;
 			};
 		};
+		C0A100000000000000000087 /* XCRemoteSwiftPackageReference "SwiftTerm" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/migueldeicaza/SwiftTerm.git";
+			requirement = {
+				kind = exactVersion;
+				version = 1.99.3;
+			};
+		};
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
@@ -288,6 +300,11 @@
 			isa = XCSwiftPackageProductDependency;
 			package = C0A100000000000000000086 /* XCRemoteSwiftPackageReference "swift-nio" */;
 			productName = NIOCore;
+		};
+		C0A100000000000000000094 /* SwiftTerm */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = C0A100000000000000000087 /* XCRemoteSwiftPackageReference "SwiftTerm" */;
+			productName = SwiftTerm;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

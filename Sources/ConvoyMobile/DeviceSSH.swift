@@ -67,17 +67,15 @@ final class DeviceSSHTransport: SSHTransport {
         return SSHTunnel(localPort: localPort) { session.close() }
     }
 
-    /// An app that opens ssh links, such as Blink or Termius, if one is installed.
-    var opensSessions: Bool {
-        URL(string: "ssh://localhost").map(UIApplication.shared.canOpenURL) ?? false
-    }
+    /// Sessions open in Convoy's own terminal.
+    var opensSessions: Bool { true }
 
     func openSession(_ target: SSHTarget) {
-        var link = URLComponents()
-        link.scheme = "ssh"
-        link.user = target.user
-        link.host = target.host
-        if let url = link.url { UIApplication.shared.open(url) }
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        guard var top = (scenes.first { $0.activationState == .foregroundActive } ?? scenes.first)?.windows.first?.rootViewController
+        else { return }
+        while let presented = top.presentedViewController { top = presented }
+        top.present(TerminalViewController.presented(for: target), animated: true)
     }
 
     /// There is no terminal to type the password in, so it is asked for here, saved, and the action
@@ -252,9 +250,102 @@ final class SSHSession {
         return UInt16(localPort)
     }
 
+    /// Opens a login shell in a terminal of `cols` by `rows`, as `ssh` does when it is given no command.
+    /// What the shell prints goes to `output` and its end to `closed`, both on the connection's thread.
+    func shell(cols: Int, rows: Int, output: @escaping ([UInt8]) -> Void, closed: @escaping () -> Void) throws -> SSHShell {
+        let opened = channel.eventLoop.makePromise(of: Channel.self)
+        channel.pipeline.handler(type: NIOSSHHandler.self).whenComplete { result in
+            guard case .success(let ssh) = result else {
+                opened.fail(Failure.unreachable)
+                return
+            }
+            ssh.createChannel(opened, channelType: .session) { child, _ in
+                child.eventLoop.makeCompletedFuture {
+                    try child.pipeline.syncOperations.addHandler(
+                        ShellHandler(cols: cols, rows: rows, output: output, closed: closed))
+                }
+            }
+        }
+        return SSHShell(channel: try opened.futureResult.wait())
+    }
+
     func close() {
         listener?.close(promise: nil)
         channel.close(promise: nil)
+    }
+}
+
+/// A shell on a server: what is typed goes to it, and the terminal's size follows the view's.
+final class SSHShell {
+    private let channel: Channel
+
+    fileprivate init(channel: Channel) {
+        self.channel = channel
+    }
+
+    func write(_ bytes: ArraySlice<UInt8>) {
+        let buffer = channel.allocator.buffer(bytes: bytes)
+        channel.writeAndFlush(SSHChannelData(type: .channel, data: .byteBuffer(buffer)), promise: nil)
+    }
+
+    func resize(cols: Int, rows: Int) {
+        let change = SSHChannelRequestEvent.WindowChangeRequest(
+            terminalCharacterWidth: cols, terminalRowHeight: rows, terminalPixelWidth: 0, terminalPixelHeight: 0)
+        channel.triggerUserOutboundEvent(change, promise: nil)
+    }
+
+    func close() {
+        channel.close(promise: nil)
+    }
+}
+
+/// Asks for a terminal and a shell once the channel opens, then passes the shell's output on.
+private final class ShellHandler: ChannelDuplexHandler {
+    typealias InboundIn = SSHChannelData
+    typealias OutboundIn = SSHChannelData
+    typealias OutboundOut = SSHChannelData
+
+    private let cols: Int, rows: Int
+    private let output: ([UInt8]) -> Void
+    private let closed: () -> Void
+
+    init(cols: Int, rows: Int, output: @escaping ([UInt8]) -> Void, closed: @escaping () -> Void) {
+        self.cols = cols
+        self.rows = rows
+        self.output = output
+        self.closed = closed
+    }
+
+    func handlerAdded(context: ChannelHandlerContext) {
+        _ = context.channel.setOption(ChannelOptions.allowRemoteHalfClosure, value: true)
+    }
+
+    func channelActive(context: ChannelHandlerContext) {
+        let terminal = SSHChannelRequestEvent.PseudoTerminalRequest(
+            wantReply: true, term: "xterm-256color", terminalCharacterWidth: cols, terminalRowHeight: rows,
+            terminalPixelWidth: 0, terminalPixelHeight: 0, terminalModes: SSHTerminalModes([:]))
+        context.triggerUserOutboundEvent(terminal, promise: nil)
+        context.triggerUserOutboundEvent(SSHChannelRequestEvent.ShellRequest(wantReply: true), promise: nil)
+        context.fireChannelActive()
+    }
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        guard case .byteBuffer(var bytes) = unwrapInboundIn(data).data, let read = bytes.readBytes(length: bytes.readableBytes)
+        else { return }
+        output(read)
+    }
+
+    func write(context: ChannelHandlerContext, data: NIOAny, promise: EventLoopPromise<Void>?) {
+        context.write(data, promise: promise)
+    }
+
+    func channelInactive(context: ChannelHandlerContext) {
+        closed()
+        context.fireChannelInactive()
+    }
+
+    func errorCaught(context: ChannelHandlerContext, error: Error) {
+        context.close(promise: nil)
     }
 }
 
