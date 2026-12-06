@@ -180,16 +180,21 @@ final class SSHAccess {
     }
 
     /// Runs a shell command on a server as its account, with this Mac's key, and returns its exit
-    /// status and what it printed. Blocks; call off the main queue.
-    static func run(_ command: String, on server: KnownServer, timeoutSeconds: Double) -> (status: Int32, output: String)? {
+    /// status and what it printed. Given the account's password, it runs as root through sudo, which
+    /// reads the password from standard input, as restart does: never a file or a command line.
+    /// Blocks; call off the main queue.
+    static func run(
+        _ command: String, on server: KnownServer, timeoutSeconds: Double, sudoPassword: String? = nil
+    ) -> (status: Int32, output: String)? {
         guard let target = target(for: server) else { return nil }
+        let remote = sudoPassword == nil ? command : "sudo -S -p '' /bin/sh -c " + quoted(command)
         let result = run(
             "/usr/bin/ssh",
             [
                 "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "StrictHostKeyChecking=accept-new", "-o", "LogLevel=ERROR",
-                target.destination, command,
+                target.destination, remote,
             ],
-            timeoutSeconds: timeoutSeconds)
+            input: sudoPassword.map { $0 + "\n" }, timeoutSeconds: timeoutSeconds)
         return (result.status, result.output)
     }
 

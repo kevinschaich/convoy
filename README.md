@@ -34,7 +34,7 @@ other, click its live tile in the menu to open it in a window.
 - **Let AI agents use your Macs.** Convoy runs an MCP server on your Mac. Choose **Copy MCP Setup for
   AI Agents** in its menu and paste the command into a terminal to add it to Claude Code; other agents
   take the address in it. Agents can see each Mac's screen, click, type and press keys there, run
-  commands over SSH, and restart, unlock and log in a Mac. Only your Mac can reach it, and nothing is
+  commands over SSH (as root too, with its password remembered), and restart, unlock and log in a Mac. Only your Mac can reach it, and nothing is
   typed at a locked screen except its saved password.
 - **Bring a server back after a restart.** A FileVault Mac on macOS 26 or later waits after a restart
   until its disk is unlocked. **Unlock Disk** under its tile unlocks it over SSH and, with its password

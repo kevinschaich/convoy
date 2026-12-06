@@ -171,7 +171,7 @@ private enum MCPProtocol {
         screenshot shows its main display; positions for click, move_mouse, drag and scroll are pixels in \
         the latest screenshot of that Mac, from its top-left. Tools that act on the screen return a new \
         screenshot unless you pass screenshot: false. run_command runs a shell command there over SSH as \
-        its user. If a Mac does not answer after a restart, it is probably waiting for its disk to be \
+        its user, or as root with sudo: true. If a Mac does not answer after a restart, it is probably waiting for its disk to be \
         unlocked: unlock_disk, then log_in if it stops at its login window.
         """
 
@@ -222,6 +222,10 @@ private enum MCPProtocol {
             [
                 "command": ["type": "string"],
                 "timeout_seconds": ["type": "number", "description": "Stop it after this long (default 60, at most 600)"],
+                "sudo": [
+                    "type": "boolean",
+                    "description": "Run it as root with sudo, using the Mac's password saved in Convoy (default false)",
+                ],
             ], required: ["command"]),
         tool("restart", "Restarts the Mac. Where it can, it comes back unlocked and logged in by itself. Needs its password saved in Convoy."),
         tool("unlock_disk", "After a restart, unlocks a FileVault disk over SSH with the saved password, then logs in."),
@@ -262,8 +266,20 @@ private enum MCPTools {
         case "run_command":
             guard let command = arguments["command"] as? String else { return failure("No command given") }
             let timeout = min(max(number(arguments["timeout_seconds"], or: 60), 1), 600)
-            guard let result = SSHAccess.run(command, on: server, timeoutSeconds: timeout) else {
+            var password: String?
+            if arguments["sudo"] as? Bool == true {
+                password = DispatchQueue.main.sync(execute: { SavedPasswords.password(for: server.id) })
+                if password == nil {
+                    return failure("\(server.name)'s password is not saved in Convoy (Remember Password in its viewer window)")
+                }
+            }
+            guard let result = SSHAccess.run(command, on: server, timeoutSeconds: timeout, sudoPassword: password) else {
                 return failure("Convoy does not know \(server.name)'s SSH account yet")
+            }
+            if password != nil, result.status != 0,
+                result.output.contains("incorrect password") || result.output.contains("Sorry, try again")
+            {
+                return failure("\(server.name) refused the saved password for sudo")
             }
             let body = "exit status \(result.status)\n" + result.output
             return result.status == 0 ? text(body) : failure(body)

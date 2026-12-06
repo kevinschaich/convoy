@@ -65,7 +65,8 @@ windows. It is listed on kevinschaich.com as a README-only project (`"demo": fal
 - The MCP server listens on this Mac only, behind a random token in its path, and refuses requests
   from web pages (Origin). Keep it that way: its tools run commands on every server.
 - A saved password is read only by Convoy itself. ssh gets it by starting Convoy as its askpass
-  program (`CONVOY_ASKPASS_SERVER`); it is never written to a file or put on a command line.
+  program (`CONVOY_ASKPASS_SERVER`), and sudo on a server (restart, run_command with sudo) reads it
+  from standard input; it is never written to a file or put on a command line.
 
 ## Approved exceptions
 
