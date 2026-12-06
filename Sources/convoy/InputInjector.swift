@@ -94,7 +94,8 @@ final class InputInjector {
         usleep(3000)
     }
 
-    /// Types text as characters, without pressing keys.
+    /// Types text as characters, without pressing keys, at about 60 characters a second: faster,
+    /// fields that react as they are typed into (Shortcuts' parameters, token fields) lose characters.
     func type(_ text: String) {
         releaseModifiers()
         for character in text.prefix(512) {
@@ -104,7 +105,7 @@ final class InputInjector {
                 key?.flags = []
                 key?.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
                 key?.post(tap: .cghidEventTap)
-                usleep(2500)
+                usleep(keyDown ? 4000 : 12000)
             }
         }
     }
