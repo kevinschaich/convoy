@@ -170,15 +170,22 @@ private enum MCPProtocol {
         Convoy reaches the Macs listed by list_machines. Name a Mac by its name in every other tool.
         screenshot shows its main display; positions for click, move_mouse, drag and scroll are pixels in \
         the latest screenshot of that Mac, from its top-left. Tools that act on the screen return a new \
-        screenshot unless you pass screenshot: false. run_command runs a shell command there over SSH as \
-        its user, or as root with sudo: true. If a Mac does not answer after a restart, it is probably waiting for its disk to be \
-        unlocked: unlock_disk, then log_in if it stops at its login window.
+        screenshot unless you pass screenshot: false. Give type_text and press_keys an app to bring it to \
+        the front first, so the input cannot land in another app. run_command runs a shell command there: \
+        over SSH in the account's login shell by default; with as: "root" through sudo; with in: "desktop" \
+        inside the session at the Mac's screen, where the keychain is open and apps can be scripted. If a \
+        Mac does not answer after a restart, it is probably waiting for its disk to be unlocked: \
+        unlock_disk, then log_in if it stops at its login window.
         """
 
     private static let machine: [String: Any] = ["type": "string", "description": "The Mac's name, as list_machines gives it"]
     private static let position: [String: Any] = ["type": "number", "description": "Pixels in the latest screenshot"]
     private static let wantsScreenshot: [String: Any] = [
         "type": "boolean", "description": "Return a screenshot afterwards (default true)",
+    ]
+    private static let frontApp: [String: Any] = [
+        "type": "string",
+        "description": "An app's name, such as Terminal: brought to the front first, and nothing is sent unless it is in front",
     ]
 
     private static func tool(_ name: String, _ description: String, _ properties: [String: Any] = [:], required: [String] = []) -> [String: Any] {
@@ -213,19 +220,29 @@ private enum MCPProtocol {
                 "right": ["type": "number", "description": "Pixels to scroll right; negative scrolls left"],
                 "screenshot": wantsScreenshot,
             ], required: ["x", "y"]),
-        tool("type_text", "Types text into whatever has the keyboard focus.", ["text": ["type": "string"], "screenshot": wantsScreenshot], required: ["text"]),
+        tool(
+            "type_text", "Types text into whatever has the keyboard focus, or into an app brought to the front first.",
+            ["text": ["type": "string"], "app": frontApp, "screenshot": wantsScreenshot], required: ["text"]),
         tool(
             "press_keys", "Presses a key or a combination, such as \"return\", \"escape\", \"cmd+space\", \"cmd+shift+4\" or \"ctrl+c\".",
-            ["keys": ["type": "string"], "screenshot": wantsScreenshot], required: ["keys"]),
+            ["keys": ["type": "string"], "app": frontApp, "screenshot": wantsScreenshot], required: ["keys"]),
         tool(
-            "run_command", "Runs a shell command on the Mac over SSH, as its user, and returns its exit status and output.",
+            "run_command", "Runs a shell command on the Mac and returns its exit status and output.",
             [
                 "command": ["type": "string"],
-                "timeout_seconds": ["type": "number", "description": "Stop it after this long (default 60, at most 600)"],
-                "sudo": [
-                    "type": "boolean",
-                    "description": "Run it as root with sudo, using the Mac's password saved in Convoy (default false)",
+                "as": [
+                    "type": "string", "enum": ["user", "root"],
+                    "description": "user (default): the Mac's account. root: through sudo, with the password saved in Convoy",
                 ],
+                "in": [
+                    "type": "string", "enum": ["ssh", "desktop"],
+                    "description": """
+                        ssh (default): over SSH, in the account's login shell. desktop: inside the session at the \
+                        Mac's screen, as a login item runs, where the login keychain is open and apps such as \
+                        Messages can be scripted; needs the account logged in at the screen
+                        """,
+                ],
+                "timeout_seconds": ["type": "number", "description": "Stop it after this long (default 60, at most 600)"],
             ], required: ["command"]),
         tool("restart", "Restarts the Mac. Where it can, it comes back unlocked and logged in by itself. Needs its password saved in Convoy."),
         tool("unlock_disk", "After a restart, unlocks a FileVault disk over SSH with the saved password, then logs in."),
@@ -257,32 +274,17 @@ private enum MCPTools {
             return onScreen(server, arguments) { $0.scroll(x: x, y: y, down: number(arguments["down"]), right: number(arguments["right"])) }
         case "type_text":
             guard let typed = arguments["text"] as? String else { return failure("No text given") }
+            if let problem = bringToFront(arguments["app"], on: server) { return failure(problem) }
             return onScreen(server, arguments) { $0.type(typed) }
         case "press_keys":
             guard let keys = arguments["keys"] as? String else { return failure("No keys given") }
+            if let problem = bringToFront(arguments["app"], on: server) { return failure(problem) }
             var problem: String?
             let result = onScreen(server, arguments) { problem = $0.press(keys) }
             return problem.map(failure) ?? result
         case "run_command":
             guard let command = arguments["command"] as? String else { return failure("No command given") }
-            let timeout = min(max(number(arguments["timeout_seconds"], or: 60), 1), 600)
-            var password: String?
-            if arguments["sudo"] as? Bool == true {
-                password = DispatchQueue.main.sync(execute: { SavedPasswords.password(for: server.id) })
-                if password == nil {
-                    return failure("\(server.name)'s password is not saved in Convoy (Remember Password in its viewer window)")
-                }
-            }
-            guard let result = SSHAccess.run(command, on: server, timeoutSeconds: timeout, sudoPassword: password) else {
-                return failure("Convoy does not know \(server.name)'s SSH account yet")
-            }
-            if password != nil, result.status != 0,
-                result.output.contains("incorrect password") || result.output.contains("Sorry, try again")
-            {
-                return failure("\(server.name) refused the saved password for sudo")
-            }
-            let body = "exit status \(result.status)\n" + result.output
-            return result.status == 0 ? text(body) : failure(body)
+            return runCommand(command, on: server, arguments)
         case "restart":
             return text(SSHAccess.restart(server))
         case "unlock_disk":
@@ -302,6 +304,45 @@ private enum MCPTools {
     }
 
     // MARK: tools
+
+    private static func runCommand(_ command: String, on server: KnownServer, _ arguments: [String: Any]) -> [String: Any] {
+        let timeout = min(max(number(arguments["timeout_seconds"], or: 60), 1), 600)
+        let user = arguments["as"] as? String ?? "user", place = arguments["in"] as? String ?? "ssh"
+        guard ["user", "root"].contains(user) else { return failure("as is user or root") }
+        guard ["ssh", "desktop"].contains(place) else { return failure("in is ssh or desktop") }
+        if user == "root", place == "desktop" { return failure("The session at the screen is the account's own: as root runs over SSH") }
+        var password: String?
+        if user == "root" {
+            password = DispatchQueue.main.sync(execute: { SavedPasswords.password(for: server.id) })
+            if password == nil {
+                return failure("\(server.name)'s password is not saved in Convoy (Remember Password in its viewer window)")
+            }
+        }
+        let remote =
+            user == "root" ? command
+            : place == "desktop" ? RemoteCommand.inDesktop(command, seconds: timeout) : RemoteCommand.loginShell(command)
+        guard let result = SSHAccess.run(remote, on: server, timeoutSeconds: timeout, sudoPassword: password) else {
+            return failure("Convoy does not know \(server.name)'s SSH account yet")
+        }
+        if password != nil, result.status != 0,
+            result.output.contains("incorrect password") || result.output.contains("Sorry, try again")
+        {
+            return failure("\(server.name) refused the saved password for sudo")
+        }
+        let body = "exit status \(result.status)\n" + result.output
+        return result.status == 0 ? text(body) : failure(body)
+    }
+
+    /// Brings `app` to the front when one is named. Nil when input may go ahead, else why not.
+    private static func bringToFront(_ app: Any?, on server: KnownServer) -> String? {
+        guard let app = app as? String, !app.isEmpty else { return nil }
+        guard let result = SSHAccess.run(RemoteCommand.bringToFront(app), on: server, timeoutSeconds: 15) else {
+            return "Convoy does not know \(server.name)'s SSH account yet, so it cannot bring \(app) to the front"
+        }
+        let front = result.output.split(whereSeparator: \.isNewline).last.map(String.init) ?? ""
+        if result.status != 0 { return "\(server.name) could not open \(app): \(result.output.prefix(200))" }
+        return front == app ? nil : "\(app) did not come to the front of \(server.name) (\(front.isEmpty ? "nothing" : front) is); nothing was sent"
+    }
 
     private static func listMachines() -> String {
         let servers = DispatchQueue.main.sync { () -> [ServerDirectory.Entry] in

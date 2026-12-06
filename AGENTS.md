@@ -64,6 +64,10 @@ windows. It is listed on kevinschaich.com as a README-only project (`"demo": fal
   typed would land in the password field.
 - The MCP server listens on this Mac only, behind a random token in its path, and refuses requests
   from web pages (Origin). Keep it that way: its tools run commands on every server.
+- run_command with in: "desktop" (`RemoteCommand.swift`) runs the command once as a launchd job of the
+  session at the server's screen, where the keychain is open and apps can be scripted, and always
+  removes the job and its folder, also when the run is stopped or its connection drops. Over SSH,
+  commands run in the account's login shell.
 - A saved password is read only by Convoy itself. ssh gets it by starting Convoy as its askpass
   program (`CONVOY_ASKPASS_SERVER`), and sudo on a server (restart, run_command with sudo) reads it
   from standard input; it is never written to a file or put on a command line.
