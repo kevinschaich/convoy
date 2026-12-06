@@ -117,13 +117,12 @@ project (`"demo": false`).
   `~/Library/Application Support/Convoy/messages-agent.json` on the server over SSH); the server has no
   setting for it. It reads chat.db (Full Disk Access) and sends through Messages' AppleScript, which
   needs the Apple Events entitlement and `NSAppleEventsUsageDescription` (`scripts/bundle.sh`) and works
-  with the screen locked. It never uses Messages' private API. While the screen is unlocked, a reply is
-  pasted into Messages as RTF (its **bold**, *italic*, ~~strikethrough~~ kept) and sent with Return, keys
-  posted to Messages' own process after an imessage:// link shows the chat, confirmed in chat.db; "…" pasted
-  into the compose box at the start of a turn shows typing dots. While it is locked, macOS drops keys posted
-  to Messages, its window offers Accessibility nothing to type into and Shortcuts' Messages actions refuse,
-  so replies go as plain text through AppleScript and there are no dots (checked on macOS 27.2, 2026-12-05).
-  Files in `messages-outbox` (`{"to", "text"}`) are sent the same way, so the agent can text first. Its log is `~/Library/Logs/Convoy/messages-agent.log`.
+  with the screen locked. It never uses Messages' private API or Accessibility. Replies are plain
+  text through AppleScript, as Anthropic's iMessage plugin sends them, locked or not: Messages shows Markdown
+  as its symbols, and every way to send formatting or typing dots (pasting into the compose box, Shortcuts'
+  Messages actions) fails while the screen is locked (macOS 27.2, 2026-12-05). Files in `messages-outbox`
+  (`{"to", "text"}`) are sent the same way, so the agent can text first. Its log is
+  `~/Library/Logs/Convoy/messages-agent.log`.
 
 ## Approved exceptions
 

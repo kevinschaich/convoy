@@ -50,7 +50,7 @@ other, click its live tile in the menu to open it in a window.
   is typed at a locked screen except its saved password.
 - **Text an AI agent on a server.** An agent's messages_agent tool sets up a server so the people you
   name can text it over iMessage and an agent there (such as Claude Code) answers, one conversation
-  carried across texts, also while its screen is locked; while it is unlocked, replies keep bold and italic and you see typing dots. Convoy on the server needs Full Disk Access
+  carried across texts, also while its screen is locked. Convoy on the server needs Full Disk Access
   and asks once to control Messages.
 - **Bring a server back after a restart.** A FileVault Mac on macOS 26 or later waits after a restart
   until its disk is unlocked. **Unlock Disk** under its tile unlocks it over SSH and, with its password

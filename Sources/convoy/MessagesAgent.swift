@@ -1,4 +1,4 @@
-import AppKit
+import Foundation
 import SQLite3
 
 /// Lets the people a server names text an AI agent on it over iMessage, as Anthropic's iMessage plugin
@@ -202,7 +202,6 @@ final class MessagesAgent {
         guard !text.isEmpty || !images.isEmpty else { return }
         if text.lowercased() == "stop", let turn {
             turn.interrupt()
-            stopTyping(chat)
             return send("Stopped.", to: chat)
         }
         if text.lowercased() == "/new" {
@@ -241,12 +240,8 @@ final class MessagesAgent {
                 continue
             }
             let chat = to.contains(";") ? to : "any;-;" + to
-            if item?["typing"] as? Bool == true {
-                log("outbox: typing to \(to): \(startTyping(chat))")
-                continue
-            }
             log("outbox: texting \(to)")
-            if !sendFormatted(text, to: chat) { send(Self.plain(text), to: chat) }
+            send(Self.plain(text), to: chat)
         }
     }
 
@@ -296,20 +291,16 @@ final class MessagesAgent {
         }
         turn = process
         log("turn with \(taken.count) text(s)")
-        let typing = startTyping(chat)
-        keepTyping(chat, during: process)
         queue.asyncAfter(deadline: .now() + onItAfter) {
-            if !typing, self.turn === process, self.lastSent < started { self.send("On it…", to: chat) }
+            if self.turn === process, self.lastSent < started { self.send("On it…", to: chat) }
         }
     }
 
-    /// How the agent is told a text reads: Messages formats bold, italic, underline and strikethrough,
-    /// nothing else.
+    /// Messages shows Markdown as its raw symbols, so the agent is told how a text reads.
     private static let texting = """
-        You are being texted over iMessage, and your reply is sent as a text message. Keep it short, as a \
-        text is. Messages shows **bold**, *italic* and ~~strikethrough~~ (write them in Markdown and they \
-        arrive formatted) but no headings, tables, code blocks or links in brackets: use plain line breaks \
-        and "- " for lists. Reply NO_REPLY to send nothing.
+        You are being texted over iMessage, and your reply is sent as a text message. Messages shows no \
+        formatting: write plain text, with no Markdown (no **, backticks, headings or tables). Keep it short, \
+        as a text is; use plain line breaks and "- " for lists. Reply NO_REPLY to send nothing.
         """
 
     /// What Markdown remains in a reply, taken out: emphasis and code marks, heading hashes.
@@ -329,16 +320,12 @@ final class MessagesAgent {
         let result = (try? JSONSerialization.jsonObject(with: output)) as? [String: Any]
         if let session = result?["session_id"] as? String { defaults.set(session, forKey: "messagesAgentSession") }
         let reply = (result?["result"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if process.terminationReason == .uncaughtSignal || process.terminationStatus == 130 { return stopTyping(chat) }
-        if reply.isEmpty || reply == "NO_REPLY" { stopTyping(chat) }
+        if process.terminationReason == .uncaughtSignal || process.terminationStatus == 130 { return }
         if result == nil || result?["is_error"] as? Bool == true {
             log("turn failed (exit \(process.terminationStatus)): \(String(decoding: output.prefix(400), as: UTF8.self))")
             send("Something went wrong\(reply.isEmpty ? "" : ": \(reply.prefix(300))").", to: chat)
         } else if !reply.isEmpty, reply != "NO_REPLY" {
-            if !sendFormatted(reply, to: chat) {
-                stopTyping(chat)
-                send(Self.plain(reply), to: chat)
-            }
+            send(Self.plain(reply), to: chat)
         }
     }
 
@@ -359,145 +346,6 @@ final class MessagesAgent {
             if result.status != 0 { log("send failed: \(result.output.prefix(300))") }
         }
         lastSent = Date()
-    }
-
-    /// Sends a reply with its bold, italic and strikethrough, as a person would: the formatted text on
-    /// the pasteboard, the chat opened with an imessage:// link, then ⌘V and Return posted to Messages
-    /// itself, without bringing it forward. Only while the screen is unlocked (see screenIsLocked);
-    /// Messages' AppleScript sends plain text only. True once the sent text is in Messages' database; false
-    /// (nothing sent) for a group chat or a long reply, so it goes plainly.
-    private func sendFormatted(_ markdown: String, to chat: String) -> Bool {
-        guard markdown.count <= 3000, !Self.screenIsLocked, let messages = openChat(chat) else { return false }
-        let text = Self.formatted(markdown)
-        guard let rtf = try? text.data(from: NSRange(location: 0, length: text.length), documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf])
-        else { return false }
-        let before = newestRow()
-        withPasteboard(text, rtf: rtf) {
-            Self.post(key: 0, command: true, to: messages) // a: whatever is in the compose box is replaced
-            Self.post(key: 9, command: true, to: messages) // v
-            usleep(300_000)
-            Self.post(key: 36, command: false, to: messages) // return
-            usleep(200_000)
-        }
-        let wanted = text.string.trimmingCharacters(in: .whitespacesAndNewlines)
-        for _ in 0..<30 {
-            usleep(200_000)
-            var sent = false
-            query("SELECT text FROM message WHERE ROWID > ? AND is_from_me = 1", [String(before)]) {
-                if Self.string($0, 0)?.trimmingCharacters(in: .whitespacesAndNewlines) == wanted { sent = true }
-            }
-            if sent { lastSent = Date(); return true }
-        }
-        log("a formatted send was not confirmed; sending it plainly")
-        return false
-    }
-
-    /// Pastes "…" into the chat's compose box, which shows the person typing dots until the reply
-    /// replaces it (a typed key alone does not start them). False when Messages could not be reached.
-    private func startTyping(_ chat: String) -> Bool {
-        guard !Self.screenIsLocked, let messages = openChat(chat) else { return false }
-        withPasteboard(NSAttributedString(string: "…")) {
-            Self.post(key: 0, command: true, to: messages) // a
-            Self.post(key: 9, command: true, to: messages) // v
-            usleep(200_000)
-        }
-        for _ in 0..<3 { // and a few keystrokes, as a person typing makes
-            Self.post(key: 47, command: false, to: messages) // .
-            usleep(150_000)
-        }
-        return true
-    }
-
-    /// Pastes "…" again every 20 seconds while a turn runs, so the dots do not time out.
-    private func keepTyping(_ chat: String, during process: Process) {
-        queue.asyncAfter(deadline: .now() + 20) {
-            guard self.turn === process else { return }
-            _ = self.startTyping(chat)
-            self.keepTyping(chat, during: process)
-        }
-    }
-
-    /// Puts text on the pasteboard for `paste`, then gives back what was there.
-    private func withPasteboard(_ text: NSAttributedString, rtf: Data? = nil, _ paste: () -> Void) {
-        let board = NSPasteboard.general
-        let kept = board.string(forType: .string)
-        board.clearContents()
-        board.declareTypes([.rtf, .string], owner: nil)
-        if let rtf { board.setData(rtf, forType: .rtf) }
-        board.setString(text.string, forType: .string)
-        paste()
-        board.clearContents()
-        if let kept { board.setString(kept, forType: .string) }
-    }
-
-    /// Empties the chat's compose box, which ends the typing dots.
-    private func stopTyping(_ chat: String) {
-        guard !Self.screenIsLocked, let messages = openChat(chat) else { return }
-        Self.post(key: 0, command: true, to: messages) // a
-        Self.post(key: 51, command: false, to: messages) // delete
-    }
-
-    /// Shows a one-to-one chat in Messages without bringing it forward (an imessage:// link), so keys
-    /// posted to Messages' process land in its compose box. Messages' process, or nil.
-    private func openChat(_ chat: String) -> pid_t? {
-        guard chat.contains(";-;"), let handle = chat.components(separatedBy: ";-;").last,
-            let link = URL(string: "imessage://" + handle),
-            let messages = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.MobileSMS").first
-                ?? launchMessages()
-        else { return nil }
-        let opened = NSWorkspace.OpenConfiguration()
-        opened.activates = false
-        NSWorkspace.shared.open(link, configuration: opened)
-        usleep(900_000)
-        return messages.processIdentifier
-    }
-
-    private func launchMessages() -> NSRunningApplication? {
-        _ = Self.run("/usr/bin/open", ["-g", "-b", "com.apple.MobileSMS"])
-        for _ in 0..<25 {
-            usleep(200_000)
-            if let app = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.MobileSMS").first { return app }
-        }
-        return nil
-    }
-
-    /// Whether the Mac's screen is locked: then Messages drops keys posted to it, its window offers
-    /// Accessibility nothing to type into, and Shortcuts' Messages actions refuse to run, so the only
-    /// way to send is AppleScript's plain text.
-    static var screenIsLocked: Bool {
-        let session = CGSessionCopyCurrentDictionary() as? [String: Any]
-        return session?["CGSSessionScreenIsLocked"] as? Bool ?? false
-    }
-
-    private static func post(key: CGKeyCode, command: Bool, to pid: pid_t) {
-        let source = CGEventSource(stateID: .privateState)
-        for down in [true, false] {
-            let event = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: down)
-            event?.flags = command ? .maskCommand : []
-            event?.postToPid(pid)
-            usleep(20_000)
-        }
-    }
-
-    /// Markdown's bold, italic and strikethrough as the attributes Messages reads from a paste.
-    static func formatted(_ markdown: String) -> NSAttributedString {
-        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        let parsed = (try? AttributedString(markdown: markdown, options: options)) ?? AttributedString(markdown)
-        let out = NSMutableAttributedString()
-        let base = NSFont.systemFont(ofSize: 13)
-        for run in parsed.runs {
-            let piece = String(parsed[run.range].characters)
-            var font = base
-            var attributes: [NSAttributedString.Key: Any] = [:]
-            if let intent = run.inlinePresentationIntent {
-                if intent.contains(.stronglyEmphasized) { font = NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask) }
-                if intent.contains(.emphasized) { font = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask) }
-                if intent.contains(.strikethrough) { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
-            }
-            attributes[.font] = font
-            out.append(NSAttributedString(string: piece, attributes: attributes))
-        }
-        return out
     }
 
     private static func run(_ tool: String, _ arguments: [String], input: String? = nil) -> (status: Int32, output: String) {
