@@ -102,6 +102,26 @@ extension SSHAccess {
         return (result.status, result.output)
     }
 
+    /// Copies a file or folder between this Mac and a server with this Mac's key, `sending` from here
+    /// to there or fetching from there to here. A relative remote path is in the account's home folder;
+    /// missing folders on the receiving side are made. Blocks; call off the main queue.
+    static func copy(local: String, remote: String, sending: Bool, on server: KnownServer) -> (status: Int32, output: String)? {
+        guard let target = target(for: server) else { return nil }
+        let options = ["-q", "-r", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "StrictHostKeyChecking=accept-new"]
+        let there = "\(target.destination):\(remote)"
+        if sending {
+            let folder = (remote as NSString).deletingLastPathComponent
+            if !folder.isEmpty, run("mkdir -p " + quoted(folder), on: server, timeoutSeconds: 30)?.status != 0 {
+                return (1, "Could not make \(folder) on \(server.name)")
+            }
+        } else {
+            try? FileManager.default.createDirectory(
+                atPath: (local as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+        }
+        let result = run("/usr/bin/scp", options + (sending ? [local, there] : [there, local]), timeoutSeconds: 600)
+        return (result.status, result.output)
+    }
+
     /// Restarts a server with its saved password. Where macOS can, it restarts the way updates do,
     /// coming back unlocked and logged in (`fdesetup authrestart`); otherwise it restarts plainly and
     /// its disk then needs unlocking. Returns what happened. Blocks; call off the main queue.

@@ -244,6 +244,16 @@ private enum MCPProtocol {
                 ],
                 "timeout_seconds": ["type": "number", "description": "Stop it after this long (default 60, at most 600)"],
             ], required: ["command"]),
+        tool(
+            "copy_file", "Copies a file or folder between this Mac and that Mac over SSH.",
+            [
+                "local_path": ["type": "string", "description": "An absolute path on this Mac"],
+                "remote_path": ["type": "string", "description": "A path on that Mac; a relative one is in its account's home folder"],
+                "direction": [
+                    "type": "string", "enum": ["send", "fetch"],
+                    "description": "send (default): from this Mac to that one. fetch: from that Mac to this one",
+                ],
+            ], required: ["local_path", "remote_path"]),
         tool("restart", "Restarts the Mac. Where it can, it comes back unlocked and logged in by itself. Needs its password saved in Convoy."),
         tool("unlock_disk", "After a restart, unlocks a FileVault disk over SSH with the saved password, then logs in."),
         tool("log_in", "Logs the Mac in at its login window with the saved password."),
@@ -285,6 +295,19 @@ private enum MCPTools {
         case "run_command":
             guard let command = arguments["command"] as? String else { return failure("No command given") }
             return runCommand(command, on: server, arguments)
+        case "copy_file":
+            guard let local = arguments["local_path"] as? String, local.hasPrefix("/"),
+                let remote = arguments["remote_path"] as? String, !remote.isEmpty
+            else { return failure("Give an absolute local_path and a remote_path") }
+            let direction = arguments["direction"] as? String ?? "send"
+            guard ["send", "fetch"].contains(direction) else { return failure("direction is send or fetch") }
+            let sending = direction == "send"
+            if sending, !FileManager.default.fileExists(atPath: local) { return failure("Nothing at \(local) on this Mac") }
+            guard let result = SSHAccess.copy(local: local, remote: remote, sending: sending, on: server) else {
+                return failure("Convoy does not know \(server.name)'s SSH account yet")
+            }
+            let done = sending ? "Copied \(local) to \(server.name):\(remote)" : "Copied \(server.name):\(remote) to \(local)"
+            return result.status == 0 ? text(done) : failure("Copy failed: \(result.output.prefix(300))")
         case "restart":
             return text(SSHAccess.restart(server))
         case "unlock_disk":
