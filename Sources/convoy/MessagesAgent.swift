@@ -25,6 +25,10 @@ final class MessagesAgent {
 
     static let configURL = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Application Support/Convoy/messages-agent.json")
+    /// Texts to send: each `{"to": "<handle>", "text": "<Markdown>"}` file here is sent and removed, so the
+    /// agent (or anything on the server) can text first, not only answer.
+    static let outboxURL = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Application Support/Convoy/messages-outbox")
     static let logURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/Convoy/messages-agent.log")
 
     private let queue = DispatchQueue(label: "convoy.messages-agent")
@@ -72,6 +76,7 @@ final class MessagesAgent {
             take(row, config)
         }
         defaults.set(watermark, forKey: "messagesAgentWatermark")
+        sendOutbox()
         startTurn(config)
     }
 
@@ -197,6 +202,7 @@ final class MessagesAgent {
         guard !text.isEmpty || !images.isEmpty else { return }
         if text.lowercased() == "stop", let turn {
             turn.interrupt()
+            stopTyping(chat)
             return send("Stopped.", to: chat)
         }
         if text.lowercased() == "/new" {
@@ -223,6 +229,25 @@ final class MessagesAgent {
             paths.append(path)
         }
         return paths
+    }
+
+    private func sendOutbox() {
+        let files = (try? FileManager.default.contentsOfDirectory(at: Self.outboxURL, includingPropertiesForKeys: nil)) ?? []
+        for file in files.filter({ $0.pathExtension == "json" }).sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+            let item = (try? Data(contentsOf: file)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            try? FileManager.default.removeItem(at: file)
+            guard let to = item?["to"] as? String, let text = item?["text"] as? String, !text.isEmpty else {
+                log("outbox: \(file.lastPathComponent) is not {to, text}; dropped")
+                continue
+            }
+            let chat = to.contains(";") ? to : "any;-;" + to
+            if item?["typing"] as? Bool == true {
+                log("outbox: typing to \(to): \(startTyping(chat))")
+                continue
+            }
+            log("outbox: texting \(to)")
+            if !sendFormatted(text, to: chat) { send(Self.plain(text), to: chat) }
+        }
     }
 
     // MARK: the agent's turns
@@ -271,8 +296,10 @@ final class MessagesAgent {
         }
         turn = process
         log("turn with \(taken.count) text(s)")
+        let typing = startTyping(chat)
+        keepTyping(chat, during: process)
         queue.asyncAfter(deadline: .now() + onItAfter) {
-            if self.turn === process, self.lastSent < started { self.send("On it…", to: chat) }
+            if !typing, self.turn === process, self.lastSent < started { self.send("On it…", to: chat) }
         }
     }
 
@@ -302,12 +329,16 @@ final class MessagesAgent {
         let result = (try? JSONSerialization.jsonObject(with: output)) as? [String: Any]
         if let session = result?["session_id"] as? String { defaults.set(session, forKey: "messagesAgentSession") }
         let reply = (result?["result"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if process.terminationReason == .uncaughtSignal || process.terminationStatus == 130 { return }
+        if process.terminationReason == .uncaughtSignal || process.terminationStatus == 130 { return stopTyping(chat) }
+        if reply.isEmpty || reply == "NO_REPLY" { stopTyping(chat) }
         if result == nil || result?["is_error"] as? Bool == true {
             log("turn failed (exit \(process.terminationStatus)): \(String(decoding: output.prefix(400), as: UTF8.self))")
             send("Something went wrong\(reply.isEmpty ? "" : ": \(reply.prefix(300))").", to: chat)
         } else if !reply.isEmpty, reply != "NO_REPLY" {
-            if !sendFormatted(reply, to: chat) { send(Self.plain(reply), to: chat) }
+            if !sendFormatted(reply, to: chat) {
+                stopTyping(chat)
+                send(Self.plain(reply), to: chat)
+            }
         }
     }
 
@@ -332,37 +363,22 @@ final class MessagesAgent {
 
     /// Sends a reply with its bold, italic and strikethrough, as a person would: the formatted text on
     /// the pasteboard, the chat opened with an imessage:// link, then ⌘V and Return posted to Messages
-    /// itself (not to the screen, so it works with the screen locked). Messages' AppleScript and its
-    /// Shortcuts actions send plain text only. True once the sent text is in Messages' database; false
-    /// (nothing sent) for a group chat, a long reply or one with no formatting, so it goes plainly.
+    /// itself, without bringing it forward. Only while the screen is unlocked (see screenIsLocked);
+    /// Messages' AppleScript sends plain text only. True once the sent text is in Messages' database; false
+    /// (nothing sent) for a group chat or a long reply, so it goes plainly.
     private func sendFormatted(_ markdown: String, to chat: String) -> Bool {
-        guard markdown.count <= 3000, markdown.range(of: #"\*|~~"#, options: .regularExpression) != nil,
-            let handle = chat.components(separatedBy: ";-;").last, chat.contains(";-;"),
-            let link = URL(string: "imessage://" + handle),
-            let messages = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.MobileSMS").first
-                ?? launchMessages()
-        else { return false }
+        guard markdown.count <= 3000, !Self.screenIsLocked, let messages = openChat(chat) else { return false }
         let text = Self.formatted(markdown)
         guard let rtf = try? text.data(from: NSRange(location: 0, length: text.length), documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf])
         else { return false }
-        let board = NSPasteboard.general
-        let kept = board.string(forType: .string)
-        board.clearContents()
-        board.declareTypes([.rtf, .string], owner: nil)
-        board.setData(rtf, forType: .rtf)
-        board.setString(text.string, forType: .string)
-        defer {
-            board.clearContents()
-            if let kept { board.setString(kept, forType: .string) }
-        }
         let before = newestRow()
-        let opened = NSWorkspace.OpenConfiguration()
-        opened.activates = false
-        NSWorkspace.shared.open(link, configuration: opened)
-        usleep(900_000)
-        Self.post(key: 9, command: true, to: messages.processIdentifier) // v
-        usleep(300_000)
-        Self.post(key: 36, command: false, to: messages.processIdentifier) // return
+        withPasteboard(text, rtf: rtf) {
+            Self.post(key: 0, command: true, to: messages) // a: whatever is in the compose box is replaced
+            Self.post(key: 9, command: true, to: messages) // v
+            usleep(300_000)
+            Self.post(key: 36, command: false, to: messages) // return
+            usleep(200_000)
+        }
         let wanted = text.string.trimmingCharacters(in: .whitespacesAndNewlines)
         for _ in 0..<30 {
             usleep(200_000)
@@ -376,6 +392,66 @@ final class MessagesAgent {
         return false
     }
 
+    /// Pastes "…" into the chat's compose box, which shows the person typing dots until the reply
+    /// replaces it (a typed key alone does not start them). False when Messages could not be reached.
+    private func startTyping(_ chat: String) -> Bool {
+        guard !Self.screenIsLocked, let messages = openChat(chat) else { return false }
+        withPasteboard(NSAttributedString(string: "…")) {
+            Self.post(key: 0, command: true, to: messages) // a
+            Self.post(key: 9, command: true, to: messages) // v
+            usleep(200_000)
+        }
+        for _ in 0..<3 { // and a few keystrokes, as a person typing makes
+            Self.post(key: 47, command: false, to: messages) // .
+            usleep(150_000)
+        }
+        return true
+    }
+
+    /// Pastes "…" again every 20 seconds while a turn runs, so the dots do not time out.
+    private func keepTyping(_ chat: String, during process: Process) {
+        queue.asyncAfter(deadline: .now() + 20) {
+            guard self.turn === process else { return }
+            _ = self.startTyping(chat)
+            self.keepTyping(chat, during: process)
+        }
+    }
+
+    /// Puts text on the pasteboard for `paste`, then gives back what was there.
+    private func withPasteboard(_ text: NSAttributedString, rtf: Data? = nil, _ paste: () -> Void) {
+        let board = NSPasteboard.general
+        let kept = board.string(forType: .string)
+        board.clearContents()
+        board.declareTypes([.rtf, .string], owner: nil)
+        if let rtf { board.setData(rtf, forType: .rtf) }
+        board.setString(text.string, forType: .string)
+        paste()
+        board.clearContents()
+        if let kept { board.setString(kept, forType: .string) }
+    }
+
+    /// Empties the chat's compose box, which ends the typing dots.
+    private func stopTyping(_ chat: String) {
+        guard !Self.screenIsLocked, let messages = openChat(chat) else { return }
+        Self.post(key: 0, command: true, to: messages) // a
+        Self.post(key: 51, command: false, to: messages) // delete
+    }
+
+    /// Shows a one-to-one chat in Messages without bringing it forward (an imessage:// link), so keys
+    /// posted to Messages' process land in its compose box. Messages' process, or nil.
+    private func openChat(_ chat: String) -> pid_t? {
+        guard chat.contains(";-;"), let handle = chat.components(separatedBy: ";-;").last,
+            let link = URL(string: "imessage://" + handle),
+            let messages = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.MobileSMS").first
+                ?? launchMessages()
+        else { return nil }
+        let opened = NSWorkspace.OpenConfiguration()
+        opened.activates = false
+        NSWorkspace.shared.open(link, configuration: opened)
+        usleep(900_000)
+        return messages.processIdentifier
+    }
+
     private func launchMessages() -> NSRunningApplication? {
         _ = Self.run("/usr/bin/open", ["-g", "-b", "com.apple.MobileSMS"])
         for _ in 0..<25 {
@@ -383,6 +459,14 @@ final class MessagesAgent {
             if let app = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.MobileSMS").first { return app }
         }
         return nil
+    }
+
+    /// Whether the Mac's screen is locked: then Messages drops keys posted to it, its window offers
+    /// Accessibility nothing to type into, and Shortcuts' Messages actions refuse to run, so the only
+    /// way to send is AppleScript's plain text.
+    static var screenIsLocked: Bool {
+        let session = CGSessionCopyCurrentDictionary() as? [String: Any]
+        return session?["CGSSessionScreenIsLocked"] as? Bool ?? false
     }
 
     private static func post(key: CGKeyCode, command: Bool, to pid: pid_t) {

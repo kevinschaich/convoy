@@ -108,7 +108,7 @@ extension SSHAccess {
     /// folders on the receiving side are made. Blocks; call off the main queue.
     static func copy(local: String, remote: String, sending: Bool, on server: KnownServer) -> (status: Int32, output: String)? {
         guard let target = target(for: server) else { return nil }
-        let there = "\(target.destination):\(remote)"
+        // The remote path goes through the remote shell, so it is quoted (spaces, quotes).
         let folder: Bool
         if sending {
             var isFolder: ObjCBool = false
@@ -124,8 +124,9 @@ extension SSHAccess {
         }
         // A trailing slash on a folder makes rsync fill the destination with its contents.
         let slash = folder ? "/" : ""
+        let there = "\(target.destination):" + quoted(remote + slash)
         let ssh = "ssh -o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=accept-new"
-        let ends = sending ? [local + slash, there + slash] : [there + slash, local + slash]
+        let ends = sending ? [local + slash, there] : [there, local + slash]
         let result = run("/usr/bin/rsync", ["-a", "--delete", "-e", ssh] + ends, timeoutSeconds: 600)
         return (result.status, result.output)
     }
